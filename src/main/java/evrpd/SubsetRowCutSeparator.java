@@ -89,14 +89,16 @@ final class SubsetRowCutSeparator {
             if ((support & 1) == 0 || support > top) {
                 continue;
             }
-            int[] chosen = Arrays.copyOf(ranked, support);
-            Arrays.sort(chosen);
-            double tolerance = config.subsetRowViolationTolerance;
-            int[] unitWeights = new int[chosen.length];
-            Arrays.fill(unitWeights, 1);
-            SubsetRowCut cut = selectLimitedMemoryCut(data, values, chosen, unitWeights, 2, tolerance, config);
-            if (cut != null) {
-                addIfViolated(values, existing, candidates, cut, tolerance);
+            for (int start = 0; start + support <= top; start++) {
+                int[] chosen = Arrays.copyOfRange(ranked, start, start + support);
+                Arrays.sort(chosen);
+                double tolerance = config.subsetRowViolationTolerance;
+                int[] unitWeights = new int[chosen.length];
+                Arrays.fill(unitWeights, 1);
+                SubsetRowCut cut = selectLimitedMemoryCut(data, values, chosen, unitWeights, 2, tolerance, config);
+                if (cut != null) {
+                    addIfViolated(values, existing, candidates, cut, tolerance);
+                }
             }
         }
     }
