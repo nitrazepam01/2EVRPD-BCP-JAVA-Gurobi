@@ -577,7 +577,7 @@ final class SubsetRowCutSeparator {
         if (universe.length == 0) {
             return incumbent.violation + 1e-9 >= targetViolation ? incumbent : null;
         }
-        if (universe.length > 10) {
+        if (universe.length > 11) {
             return null;
         }
         MemoryCandidate best = null;
