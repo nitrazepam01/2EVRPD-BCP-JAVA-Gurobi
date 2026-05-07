@@ -362,12 +362,11 @@ final class SubsetRowCutSeparator {
                                         List<ScoredCut> candidates,
                                         SubsetRowCut cut,
                                         double tolerance) {
-        if (existing.contains(cut.key)) {
+        if (!existing.add(cut.key)) {
             return Double.NEGATIVE_INFINITY;
         }
         double violation = violation(values, cut);
         if (violation > tolerance) {
-            existing.add(cut.key);
             candidates.add(new ScoredCut(cut, violation));
         }
         return violation;
