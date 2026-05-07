@@ -114,7 +114,7 @@ final class SubsetRowCutSeparator {
         int top = Math.min(data.n, Math.max(0, config.subsetRowGreedyTopCustomers));
         int maxSize = Math.min(data.n, Math.max(3, config.subsetRowGreedyMaxSetSize));
         int minSize = Math.max(3, config.subsetRowMaxSetSize + 1);
-        if (top < minSize || top > 10 || maxSize < minSize) {
+        if (top < minSize || top > 11 || maxSize < minSize) {
             return false;
         }
         int[] ranked = rankCustomers(values, data.n);
