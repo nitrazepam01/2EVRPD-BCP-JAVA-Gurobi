@@ -1041,6 +1041,9 @@ final class PricingSolver {
                 if (forwardPaths > backwardPaths) {
                     continue;
                 }
+                if (!canPairDronePaths(forwardLabel, backward)) {
+                    continue;
+                }
             } else if (!forwardLabel.atPrime && !backward.schedule.isEmpty()) {
                 if (forwardLabel.time > backward.schedule.latestStart + 1e-7) {
                     continue;
@@ -1208,6 +1211,58 @@ final class PricingSolver {
         for (int i = size - 1; i >= write; i--) {
             labels.remove(i);
         }
+    }
+
+    private boolean canPairDronePaths(SplitLabel forwardLabel, BackwardSplitLabel backwardLabel) {
+        DroneSchedule forward = forwardLabel.schedule;
+        DroneSchedule backward = backwardLabel.schedule;
+        if (forward.isEmpty() || backward.isEmpty()) {
+            return true;
+        }
+        double forwardArrival = forwardLabel.time - Math.max(data.truckService[forwardLabel.current], forward.makespan);
+        double[] forwardReady = new double[forward.dronePaths.size()];
+        for (int i = 0; i < forward.dronePaths.size(); i++) {
+            forwardReady[i] = forwardArrival + dronePathDuration(forward.launch, forward.dronePaths.get(i));
+        }
+        double[] backwardLatest = new double[backward.dronePaths.size()];
+        for (int i = 0; i < backward.dronePaths.size(); i++) {
+            backwardLatest[i] = dronePathLatestStart(backward.launch, backward.dronePaths.get(i));
+        }
+        java.util.Arrays.sort(forwardReady);
+        java.util.Arrays.sort(backwardLatest);
+        int bi = 0;
+        for (double ready : forwardReady) {
+            while (bi < backwardLatest.length && backwardLatest[bi] + 1e-7 < ready) {
+                bi++;
+            }
+            if (bi >= backwardLatest.length) {
+                return false;
+            }
+            bi++;
+        }
+        return true;
+    }
+
+    private double dronePathDuration(int launch, List<Integer> path) {
+        double duration = 0.0;
+        for (int customer : path) {
+            duration += data.setupTime + data.droneTime[launch][customer]
+                    + data.droneService[customer] + data.droneTime[customer][launch];
+        }
+        return duration;
+    }
+
+    private double dronePathLatestStart(int launch, List<Integer> path) {
+        double completion = 0.0;
+        double latest = Double.POSITIVE_INFINITY;
+        for (int customer : path) {
+            completion += data.setupTime + data.droneTime[launch][customer]
+                    + data.droneService[customer] + data.droneTime[customer][launch];
+            double latestForJob = data.deadline[customer] + data.droneService[customer]
+                    + data.droneTime[customer][launch] - completion;
+            latest = Math.min(latest, latestForJob);
+        }
+        return latest;
     }
 
     private boolean isDominatedBackwardSplit(List<BackwardSplitLabel>[][][][] buckets, BackwardSplitLabel candidate,
