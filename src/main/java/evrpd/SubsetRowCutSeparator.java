@@ -215,8 +215,7 @@ final class SubsetRowCutSeparator {
         if (fullCandidate.violation <= tolerance) {
             return null;
         }
-        double targetViolation = Math.max(tolerance + 1e-9,
-                fullCandidate.violation * config.subsetRowMemoryRetention);
+        double targetViolation = targetViolation(fullCandidate.violation, tolerance, config);
         MemorySearchContext context = buildMemorySearchContext(data.n, values, chosen);
         List<int[]> seeds = buildSeedMemories(data.n, chosen, context, config);
         MemoryCandidate best = fullCandidate;
@@ -372,6 +371,15 @@ final class SubsetRowCutSeparator {
             return candidate.memory.length < incumbent.memory.length;
         }
         return false;
+    }
+
+    private static double targetViolation(double fullViolation,
+                                          double tolerance,
+                                          SolverConfig config) {
+        if (config.subsetRowMemoryRetention >= 1.0 - 1e-9) {
+            return Math.max(tolerance + 1e-9, fullViolation - tolerance);
+        }
+        return Math.max(tolerance + 1e-9, fullViolation * config.subsetRowMemoryRetention);
     }
 
     private static List<int[]> buildSeedMemories(int n,

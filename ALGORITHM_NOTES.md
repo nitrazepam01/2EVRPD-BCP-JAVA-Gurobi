@@ -119,6 +119,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - 2026-05-07 起，`--r1c` 分离器开始尝试一小组 small-support weighted rank-one templates：在 size `<= 5` 的客户集合上，除原始 `1/2` subset-row 外，还会测试若干 `1/3`、`2/3` 权重组合。它们仍是 robust `floor(sum rho_i h_i)` 型 R1C，而不是论文中的完整 lm-R1C，但比纯 subset-row 更接近论文 cut family。
   - 新增 `--lm-r1c`：在 `--r1c` 基础上启用 limited-memory 风格路径状态。pricing label 会维护每个 weighted rank-one cut 的 residue，并在扩展时累计 `alpha(C,M,rho,P)` 的增量，再更新 residue。当前实现仍是 small-support 近似，但路径记忆已经接入定价主循环、master reduced-cost 重算和 proof pricing。
   - 2026-05-07 本轮继续推进 `--lm-r1c`：路径状态不再只看单点是否在 memory set，而是使用 `(prev, cur)` arc 是否都在 memory set `M` 来决定是否保留记忆；若路径离开 `M`，residue 会重置。这让实现从 `M = C` 的弱近似进一步接近论文 Algorithm 2 的“leave M then forget history”语义。
+  - lm-R1C separator 现在默认以 full-memory 违约量为目标来缩减 `M`，不再默认接受 `85%` retention 的近似阈值；`subsetRowMemoryRetention` 仍保留为内部兼容参数，但 paper-faithful mainline 默认是 `1.0`。
   - separator 端不再只做 `M = V` 后的首次保-violation 贪删，也不再只试 `C + top1/top2`。现在会先根据当前 LP 解给 `M \\ C` 候选客户打分，生成一批 prefix/pair memory seeds，然后在目标 violation-retention 比例下做 prune，并做少量 swap 局部搜索，得到更系统的 limited-memory set `M`。
   - lm-R1C 的 label dominance 已按 residue 的安全方向修正：更小的 residue 表示未来更不容易额外增加 `alpha`，因此只有 residue 分量不更大的 label 才允许支配另一个 label。此前相反方向虽然更激进，但不符合 `alpha(C,M,rho,P)` 的单调性。
   - Master、label pricing 和 Gurobi LP-proof pricing 都计入该 cut 的精确 route 系数/对偶；label pricing 使用新增覆盖前后的 `floor(count/2)` 差值更新 reduced cost。

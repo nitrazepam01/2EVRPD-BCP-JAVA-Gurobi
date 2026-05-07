@@ -45,7 +45,7 @@ final class SolverConfig {
     int subsetRowMaxTotalCuts = 0;
     int subsetRowMaxSetSize = 5;
     double subsetRowViolationTolerance = 1e-5;
-    double subsetRowMemoryRetention = 0.85;
+    double subsetRowMemoryRetention = 1.0;
     int subsetRowMemoryCandidatePool = 12;
     int subsetRowMemorySeedPrefixes = 6;
     int subsetRowMemorySwapRounds = 2;
