@@ -49,7 +49,7 @@ final class SolverConfig {
     int subsetRowMemoryCandidatePool = 12;
     int subsetRowMemorySeedPrefixes = 6;
     int subsetRowMemorySwapRounds = 2;
-    int subsetRowGreedyTopCustomers = 8;
+    int subsetRowGreedyTopCustomers = 9;
     int subsetRowGreedyMaxSetSize = 9;
     boolean useBranching = true;
     boolean useStrongBranching = true;
