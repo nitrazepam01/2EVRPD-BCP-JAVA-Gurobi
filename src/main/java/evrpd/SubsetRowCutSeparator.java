@@ -367,6 +367,7 @@ final class SubsetRowCutSeparator {
         }
         double violation = violation(values, cut);
         if (violation > tolerance) {
+            existing.add(cut.key);
             candidates.add(new ScoredCut(cut, violation));
         }
         return violation;
