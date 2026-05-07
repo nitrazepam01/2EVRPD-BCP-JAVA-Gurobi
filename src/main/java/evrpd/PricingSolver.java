@@ -106,11 +106,14 @@ final class PricingSolver {
                                        PricingStats stats) {
         PriorityQueue<Label> queue = new PriorityQueue<>(Comparator.comparingDouble(l -> l.reducedCostSoFar));
         int bucketCount = Math.max(1, config.pricingTimeBuckets);
+        int loadBucketCount = Math.max(1, config.splitPricingLoadBuckets);
         double bucketWidth = pricingTimeBucketWidth(bucketCount);
+        double loadBucketWidth = pricingLoadBucketWidth(loadBucketCount);
         @SuppressWarnings("unchecked")
         List<Label>[][] buckets = new List[data.n + 1][bucketCount];
 
-        PricingContext context = new PricingContext(data, master, duals, d);
+        PricingContext context = new PricingContext(data, master, duals, d,
+                bucketCount, bucketWidth, loadBucketCount, loadBucketWidth);
         Label root = Label.root(context);
         queue.add(root);
         bucketList(buckets, 0, 0).add(root);
@@ -153,7 +156,7 @@ final class PricingSolver {
                 }
             }
 
-            for (int next : context.successors(label.current)) {
+            for (int next : context.successors(label.current, label.time, label.load)) {
                 long nextBit = customerBit(next);
                 if ((label.coveredMask & nextBit) != 0L) {
                     continue;
@@ -371,7 +374,8 @@ final class PricingSolver {
                 : null;
         ArrayDeque<BackwardSplitLabel> backwardQueue = config.useSplitBidirectional ? new ArrayDeque<>() : null;
 
-        PricingContext context = new PricingContext(data, master, duals, d);
+        PricingContext context = new PricingContext(data, master, duals, d,
+                timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth);
         SplitLabel root = SplitLabel.root(context);
         queue.add(root);
         splitBucketList(buckets, 0, true, 0, 0).add(root);
@@ -429,7 +433,7 @@ final class PricingSolver {
 
                     if (label.atPrime) {
                         if (!(config.useSplitBidirectional && forwardCutoff(label) >= halfTime - 1e-9)) {
-                            for (int next : context.successors(label.current)) {
+                            for (int next : context.successors(label.current, label.time, label.load)) {
                                 long nextBit = customerBit(next);
                                 if ((label.coveredMask & nextBit) != 0L) {
                                     continue;
@@ -743,7 +747,7 @@ final class PricingSolver {
     private long reachableTruckMask(int current, long coveredMask, double time, double load, int d,
                                     PricingContext context) {
         long mask = 0L;
-        for (int next : context.successors(current)) {
+        for (int next : context.successors(current, time, load)) {
             long bit = customerBit(next);
             if ((coveredMask & bit) != 0L) {
                 continue;
@@ -790,7 +794,7 @@ final class PricingSolver {
     private long reachableBackwardTruckMask(int current, long coveredMask, double latestTime, double remainingLoad,
                                             int d, PricingContext context) {
         long mask = 0L;
-        for (int prev : context.predecessors(current)) {
+        for (int prev : context.predecessors(current, latestTime, remainingLoad)) {
             long bit = customerBit(prev);
             if ((coveredMask & bit) != 0L) {
                 continue;
@@ -800,9 +804,6 @@ final class PricingSolver {
                 continue;
             }
             double departPrev = latestTime - data.truckTime[prev][current];
-            if (current != 0) {
-                departPrev -= data.truckService[current];
-            }
             if (prev != 0 && departPrev > data.deadline[prev] + 1e-7) {
                 continue;
             }
@@ -850,7 +851,7 @@ final class PricingSolver {
                                      ForbiddenContext forbidden,
                                      List<BackwardSplitLabel>[][] backwardStateLabels) {
         if (!label.atPrime) {
-            for (int prev : context.predecessors(label.current)) {
+            for (int prev : context.predecessors(label.current, label.latestTime, label.remainingLoad)) {
                 if (prev == label.current) {
                     continue;
                 }
@@ -1829,6 +1830,7 @@ final class PricingSolver {
     }
 
     private static final class PricingContext {
+        private final InstanceData data;
         private final List<AdaptedRoundedCapacityCut> cuts;
         private final List<SubsetRowCut> subsetRowCuts;
         private final double[] weightedCutDuals;
@@ -1838,10 +1840,19 @@ final class PricingSolver {
         private final double[] customerDuals;
         private final int[][] sortedSuccessors;
         private final int[][] sortedPredecessors;
+        private final int[][][][] bucketedSuccessors;
+        private final int[][][][] bucketedPredecessors;
+        private final int timeBucketCount;
+        private final int loadBucketCount;
+        private final double timeBucketWidth;
+        private final double loadBucketWidth;
         private double branchConstantTerm;
         private final Map<DroneSchedule, Double> scheduleCache = new HashMap<>();
 
-        PricingContext(InstanceData data, MasterProblem master, DualValues duals, int d) {
+        PricingContext(InstanceData data, MasterProblem master, DualValues duals, int d,
+                       int timeBucketCount, double timeBucketWidth,
+                       int loadBucketCount, double loadBucketWidth) {
+            this.data = data;
             this.cuts = master.cuts();
             this.subsetRowCuts = master.subsetRowCuts();
             this.weightedCutDuals = new double[cuts.size()];
@@ -1851,6 +1862,12 @@ final class PricingSolver {
             this.customerDuals = duals.customer;
             this.sortedSuccessors = new int[data.n + 1][];
             this.sortedPredecessors = new int[data.n + 1][];
+            this.timeBucketCount = Math.max(1, timeBucketCount);
+            this.loadBucketCount = Math.max(1, loadBucketCount);
+            this.timeBucketWidth = Math.max(1.0, timeBucketWidth);
+            this.loadBucketWidth = Math.max(1.0, loadBucketWidth);
+            this.bucketedSuccessors = new int[data.n + 1][this.timeBucketCount][this.loadBucketCount][];
+            this.bucketedPredecessors = new int[data.n + 1][this.timeBucketCount][this.loadBucketCount][];
 
             for (int c = 0; c < cuts.size(); c++) {
                 AdaptedRoundedCapacityCut cut = cuts.get(c);
@@ -1915,18 +1932,25 @@ final class PricingSolver {
                     sortedPredecessors[j][p] = boxed[p];
                 }
             }
+            buildBucketArcProfiles(d);
         }
 
         double truckArcTerm(int from, int to) {
             return truckArcTerm[from][to];
         }
 
-        int[] successors(int current) {
-            return sortedSuccessors[current];
+        int[] successors(int current, double time, double load) {
+            int timeBucketIdx = timeBucketIndex(time, timeBucketWidth, timeBucketCount);
+            int loadBucketIdx = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
+            return bucketedSuccessors[current][timeBucketIdx][loadBucketIdx];
         }
 
-        int[] predecessors(int current) {
-            return sortedPredecessors[current];
+        int[] predecessors(int current, double latestTime, double remainingLoad) {
+            int timeBucketIdx = timeBucketIndex(Math.max(0.0, data.deadline[0] - latestTime),
+                    timeBucketWidth, timeBucketCount);
+            int loadBucketIdx = loadBucketIndex(Math.max(0.0, data.truckCapacity - remainingLoad),
+                    loadBucketWidth, loadBucketCount);
+            return bucketedPredecessors[current][timeBucketIdx][loadBucketIdx];
         }
 
         double branchConstantTerm() {
@@ -2002,6 +2026,69 @@ final class PricingSolver {
             }
             scheduleCache.put(schedule, term);
             return term;
+        }
+
+        private void buildBucketArcProfiles(int d) {
+            for (int current = 0; current <= data.n; current++) {
+                for (int timeBucketIdx = 0; timeBucketIdx < timeBucketCount; timeBucketIdx++) {
+                    double timeLower = timeBucketIdx * timeBucketWidth;
+                    double latestUpper = Math.max(0.0, data.deadline[0] - timeBucketIdx * timeBucketWidth);
+                    for (int loadBucketIdx = 0; loadBucketIdx < loadBucketCount; loadBucketIdx++) {
+                        double loadLower = loadBucketIdx * loadBucketWidth;
+                        double remainingUpper = Math.max(0.0, data.truckCapacity - loadBucketIdx * loadBucketWidth);
+                        bucketedSuccessors[current][timeBucketIdx][loadBucketIdx] =
+                                buildBucketedSuccessors(current, timeLower, loadLower, d);
+                        bucketedPredecessors[current][timeBucketIdx][loadBucketIdx] =
+                                buildBucketedPredecessors(current, latestUpper, remainingUpper);
+                    }
+                }
+            }
+        }
+
+        private int[] buildBucketedSuccessors(int current, double timeLower, double loadLower, int d) {
+            int[] ordered = sortedSuccessors[current];
+            int[] tmp = new int[ordered.length];
+            int count = 0;
+            double baseLoad = loadLower + (current == 0 ? d * data.droneEquipmentWeight : 0.0);
+            for (int next : ordered) {
+                double arrival = timeLower + data.truckTime[current][next];
+                if (arrival > data.deadline[next] + 1e-7) {
+                    continue;
+                }
+                if (baseLoad + data.demand[next] > data.truckCapacity + 1e-7) {
+                    continue;
+                }
+                if (arrival + data.truckService[next] + data.truckTime[next][0] > data.deadline[0] + 1e-7) {
+                    continue;
+                }
+                tmp[count++] = next;
+            }
+            return java.util.Arrays.copyOf(tmp, count);
+        }
+
+        private int[] buildBucketedPredecessors(int current, double latestUpper, double remainingUpper) {
+            int[] ordered = sortedPredecessors[current];
+            int[] tmp = new int[ordered.length];
+            int count = 0;
+            for (int prev : ordered) {
+                double truckDemand = prev == 0 ? 0.0 : data.demand[prev];
+                if (remainingUpper - truckDemand < -1e-9) {
+                    continue;
+                }
+                double latestPrev = latestUpper - data.truckTime[prev][current];
+                if (prev == 0) {
+                    if (latestPrev < -1e-9) {
+                        continue;
+                    }
+                } else {
+                    latestPrev = Math.min(latestPrev, data.deadline[prev]);
+                    if (latestPrev < data.truckTime[0][prev] - 1e-9) {
+                        continue;
+                    }
+                }
+                tmp[count++] = prev;
+            }
+            return java.util.Arrays.copyOf(tmp, count);
         }
     }
 

@@ -43,7 +43,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - 解析 Cardiff 距离矩阵格式和 Solomon/Homberger 坐标格式。
   - 构建 truck/drone time matrix。
   - 按论文 Appendix A 的能耗约束构建 drone-reachable neighborhood `N_i`。
-  - 预处理一个安全的 truck successor 表：若以最早可能到达 `from` 的时间出发仍无法服务 `to` 并返回 depot，则该 truck arc 不进入 pricing 枚举。这是 bucket-arc elimination 的保守子集，不替代论文完整版本。
+  - 预处理一个安全的 truck successor 表：若以最早可能到达 `from` 的时间出发仍无法服务 `to` 并返回 depot，则该 truck arc 不进入 pricing 枚举。`PricingSolver` 现在会在此基础上再按 time/load bucket 构建 forward/backward truck-arc profiles，用于 split pricing 的局部扩展剪枝；这仍是 bucket-arc elimination 的保守子集，不替代论文完整版本。
 
 - `DroneScheduleEnumerator.java`, `DroneSchedule.java`
   - 对应论文 Section 5.2。
@@ -76,7 +76,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - `--split-pricing` 路径现已额外维护 `omega1 / omega2` 风格的可达集合掩码：在 `V'` 相位记录后续可达 truck customers，在 `V` 相位记录当前 launch 点下可由 drone schedule 覆盖的 customer union。dominance 会要求被支配标签的可达集合是支配标签可达集合的子集，这比默认 fused 路径更接近 reference 中的 Proposition 1 / omega-set 语义。
   - 为了让 `--split-pricing` 更像严格复现路径，它不再沿用默认 fused 路径的 `maxSchedulesPerExtension` 截断；schedule cap 仍保留在默认主线中。
   - 同理，`--split-pricing` 也不再使用 `candidatePoolSaturatedStop` 这个性能启发式提前停止条件；默认主线仍保留该停机规则。
-  - `--split-pricing` 还在 split label buckets 上加入了额外的 load 维度：现在 bucket key 是 `(node, phase, timeBucket, loadBucket)`，从“只有时间 bucket”进一步靠近论文中“按资源 bucket 组织 label”的思路，但仍未达到完整 bucket-graph / bucket-arc elimination。
+  - `--split-pricing` 还在 split label buckets 上加入了额外的 load 维度：现在 bucket key 是 `(node, phase, timeBucket, loadBucket)`。`PricingSolver` 同时会用 bucketed forward/backward truck-arc profile 过滤每个 bucket 的扩展候选，从“只有时间 bucket”进一步靠近论文中“按资源 bucket 组织 label”的思路，但仍未达到完整 bucket-graph / bucket-arc elimination。
   - `--split-pricing` 当前在固定 `d` 的子问题里，不再只枚举“恰好使用 `d` 架无人机”的 launch schedules，而是允许使用“至多 `d` 架”的 schedule 聚合视图。这更贴近论文中“卡车 equipped with `d` drones，但某次 launch 可以实际只用其中一部分”的图语义。
   - 2026-05-07 严格定价路径审计结论：`--split-pricing` 已经补上 `V/V'`、`omega1/omega2`、time+load buckets、up-to-`d` schedules、去掉 schedule cap / candidate-pool early stop / proof shortcuts 等结构，但相对 reference `BidirectionalLabeling.java` 仍缺四块核心能力：
     1. 前向 label 还没有 reference 中的完整 `pi[0..d]` 多机时间向量；
