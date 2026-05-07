@@ -75,6 +75,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - `--split-pricing` 路径现已额外维护 `omega1 / omega2` 风格的可达集合掩码：在 `V'` 相位记录后续可达 truck customers，在 `V` 相位记录当前 launch 点下可由 drone schedule 覆盖的 customer union。dominance 会要求被支配标签的可达集合是支配标签可达集合的子集，这比默认 fused 路径更接近 reference 中的 Proposition 1 / omega-set 语义。
   - 为了让 `--split-pricing` 更像严格复现路径，它不再沿用默认 fused 路径的 `maxSchedulesPerExtension` 截断；schedule cap 仍保留在默认主线中。
   - 同理，`--split-pricing` 也不再使用 `candidatePoolSaturatedStop` 这个性能启发式提前停止条件；默认主线仍保留该停机规则。
+  - `--split-pricing` 还在 split label buckets 上加入了额外的 load 维度：现在 bucket key 是 `(node, phase, timeBucket, loadBucket)`，从“只有时间 bucket”进一步靠近论文中“按资源 bucket 组织 label”的思路，但仍未达到完整 bucket-graph / bucket-arc elimination。
   - 支持 forbidden truck arc / drone dispatch 预过滤；右分支 `>=` 约束保留在 master 中，并通过分支约束对偶进入 pricing，不能把每条新列都强制过滤为“必须包含该 arc”。
   - label 部分约化成本已纳入客户、ARCC、truck-arc branch、drone-dispatch branch 的对偶贡献，避免加割后用不一致 reduced cost 做支配。
   - 对当前 40 客户以内算例，label 覆盖集合使用 `long` 位掩码；`is covered`、集合并、支配中的子集判断分别用 `&`、`|`、`& ~` 完成，避免 `BitSet.clone()/andNot()` 的反复对象分配。

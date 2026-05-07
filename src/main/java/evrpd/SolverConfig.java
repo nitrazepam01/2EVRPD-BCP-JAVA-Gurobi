@@ -19,6 +19,7 @@ final class SolverConfig {
     int labelLimitPerPricing = 1_000_000;
     int maxLabelsPerBucket = 80;
     int pricingTimeBuckets = 64;
+    int splitPricingLoadBuckets = 16;
     int maxInitialRoutes = 20_000;
     int heuristicPoolColumns = 5000;
     int arccMaxCutsPerRound = 100;
@@ -107,6 +108,7 @@ final class SolverConfig {
         c.labelLimitPerPricing = labelLimitPerPricing;
         c.maxLabelsPerBucket = maxLabelsPerBucket;
         c.pricingTimeBuckets = pricingTimeBuckets;
+        c.splitPricingLoadBuckets = splitPricingLoadBuckets;
         c.maxInitialRoutes = maxInitialRoutes;
         c.heuristicPoolColumns = heuristicPoolColumns;
         c.arccMaxCutsPerRound = arccMaxCutsPerRound;

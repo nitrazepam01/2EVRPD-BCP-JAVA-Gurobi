@@ -349,15 +349,17 @@ final class PricingSolver {
                                             Set<String> generatedSignatures,
                                             PricingStats stats) {
         PriorityQueue<SplitLabel> queue = new PriorityQueue<>(Comparator.comparingDouble(l -> l.reducedCostSoFar));
-        int bucketCount = Math.max(1, config.pricingTimeBuckets);
-        double bucketWidth = pricingTimeBucketWidth(bucketCount);
+        int timeBucketCount = Math.max(1, config.pricingTimeBuckets);
+        int loadBucketCount = Math.max(1, config.splitPricingLoadBuckets);
+        double timeBucketWidth = pricingTimeBucketWidth(timeBucketCount);
+        double loadBucketWidth = pricingLoadBucketWidth(loadBucketCount);
         @SuppressWarnings("unchecked")
-        List<SplitLabel>[][][] buckets = new List[data.n + 1][2][bucketCount];
+        List<SplitLabel>[][][][] buckets = new List[data.n + 1][2][timeBucketCount][loadBucketCount];
 
         PricingContext context = new PricingContext(data, master, duals, d);
         SplitLabel root = SplitLabel.root(context);
         queue.add(root);
-        splitBucketList(buckets, 0, true, 0).add(root);
+        splitBucketList(buckets, 0, true, 0, 0).add(root);
 
         int processed = 0;
         while (!queue.isEmpty() && processed < config.labelLimitPerPricing) {
@@ -407,11 +409,13 @@ final class PricingSolver {
                         continue;
                     }
                     tryDriveSplit(label, next, arrival, d, queue, buckets,
-                            bucketCount, bucketWidth, context, stats);
+                            timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                            context, stats);
                 }
             } else {
                 tryServeSplit(label, DroneSchedule.EMPTY, d, queue, buckets,
-                        bucketCount, bucketWidth, context, forbidden, stats);
+                        timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                        context, forbidden, stats);
                 if (d > 0) {
                     List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStart(label.current, d);
                     int feasibleByStart = latestStartPrefix(launchSchedules, label.time);
@@ -422,7 +426,8 @@ final class PricingSolver {
                             continue;
                         }
                         tryServeSplit(label, schedule, d, queue, buckets,
-                                bucketCount, bucketWidth, context, forbidden, stats);
+                                timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                                context, forbidden, stats);
                     }
                 }
             }
@@ -436,9 +441,11 @@ final class PricingSolver {
 
     private void tryDriveSplit(SplitLabel label, int next, double arrival, int d,
                                PriorityQueue<SplitLabel> queue,
-                               List<SplitLabel>[][][] buckets,
-                               int bucketCount,
-                               double bucketWidth,
+                               List<SplitLabel>[][][][] buckets,
+                               int timeBucketCount,
+                               double timeBucketWidth,
+                               int loadBucketCount,
+                               double loadBucketWidth,
                                PricingContext context,
                                PricingStats stats) {
         double load = label.load + data.demand[next];
@@ -457,13 +464,16 @@ final class PricingSolver {
         SplitLabel nextLabel = new SplitLabel(next, false, label.coveredMask, label, DroneSchedule.EMPTY,
                 arrival, load, rc, nextResidues,
                 0L, reachableDroneMask(next, label.coveredMask, arrival, load, d));
-        if (isDominatedSplit(buckets, nextLabel, bucketCount, bucketWidth)) {
+        if (isDominatedSplit(buckets, nextLabel, timeBucketCount, timeBucketWidth,
+                loadBucketCount, loadBucketWidth)) {
             stats.labelsDominatedOnInsert++;
             return;
         }
-        removeDominatedSplit(buckets, nextLabel, bucketCount, bucketWidth, stats);
-        int bucketIdx = timeBucketIndex(nextLabel.time, bucketWidth, bucketCount);
-        List<SplitLabel> bucket = splitBucketList(buckets, next, false, bucketIdx);
+        removeDominatedSplit(buckets, nextLabel, timeBucketCount, timeBucketWidth,
+                loadBucketCount, loadBucketWidth, stats);
+        int timeBucketIdx = timeBucketIndex(nextLabel.time, timeBucketWidth, timeBucketCount);
+        int loadBucketIdx = loadBucketIndex(nextLabel.load, loadBucketWidth, loadBucketCount);
+        List<SplitLabel> bucket = splitBucketList(buckets, next, false, timeBucketIdx, loadBucketIdx);
         bucket.add(nextLabel);
         trimSplitBucket(bucket, nextLabel, stats);
         if (nextLabel.active) {
@@ -473,9 +483,11 @@ final class PricingSolver {
 
     private void tryServeSplit(SplitLabel label, DroneSchedule schedule, int d,
                                PriorityQueue<SplitLabel> queue,
-                               List<SplitLabel>[][][] buckets,
-                               int bucketCount,
-                               double bucketWidth,
+                               List<SplitLabel>[][][][] buckets,
+                               int timeBucketCount,
+                               double timeBucketWidth,
+                               int loadBucketCount,
+                               double loadBucketWidth,
                                PricingContext context,
                                ForbiddenContext forbidden,
                                PricingStats stats) {
@@ -511,13 +523,16 @@ final class PricingSolver {
         SplitLabel nextLabel = new SplitLabel(label.current, true, coveredMask, label, schedule,
                 time, load, rc, nextResidues,
                 reachableTruckMask(label.current, coveredMask, time, load, d, context), 0L);
-        if (isDominatedSplit(buckets, nextLabel, bucketCount, bucketWidth)) {
+        if (isDominatedSplit(buckets, nextLabel, timeBucketCount, timeBucketWidth,
+                loadBucketCount, loadBucketWidth)) {
             stats.labelsDominatedOnInsert++;
             return;
         }
-        removeDominatedSplit(buckets, nextLabel, bucketCount, bucketWidth, stats);
-        int bucketIdx = timeBucketIndex(nextLabel.time, bucketWidth, bucketCount);
-        List<SplitLabel> bucket = splitBucketList(buckets, label.current, true, bucketIdx);
+        removeDominatedSplit(buckets, nextLabel, timeBucketCount, timeBucketWidth,
+                loadBucketCount, loadBucketWidth, stats);
+        int timeBucketIdx = timeBucketIndex(nextLabel.time, timeBucketWidth, timeBucketCount);
+        int loadBucketIdx = loadBucketIndex(nextLabel.load, loadBucketWidth, loadBucketCount);
+        List<SplitLabel> bucket = splitBucketList(buckets, label.current, true, timeBucketIdx, loadBucketIdx);
         bucket.add(nextLabel);
         trimSplitBucket(bucket, nextLabel, stats);
         if (nextLabel.active) {
@@ -525,49 +540,57 @@ final class PricingSolver {
         }
     }
 
-    private boolean isDominatedSplit(List<SplitLabel>[][][] buckets, SplitLabel candidate,
-                                     int bucketCount, double bucketWidth) {
+    private boolean isDominatedSplit(List<SplitLabel>[][][][] buckets, SplitLabel candidate,
+                                     int timeBucketCount, double timeBucketWidth,
+                                     int loadBucketCount, double loadBucketWidth) {
         int current = candidate.current;
         int phase = candidate.atPrime ? 1 : 0;
-        int limit = timeBucketIndex(candidate.time, bucketWidth, bucketCount);
-        for (int b = 0; b <= limit; b++) {
-            List<SplitLabel> bucket = buckets[current][phase][b];
-            if (bucket == null) {
-                continue;
-            }
-            for (SplitLabel old : bucket) {
-                if (old.active && dominatesSplit(old, candidate)) {
-                    return true;
+        int timeLimit = timeBucketIndex(candidate.time, timeBucketWidth, timeBucketCount);
+        int loadLimit = loadBucketIndex(candidate.load, loadBucketWidth, loadBucketCount);
+        for (int tb = 0; tb <= timeLimit; tb++) {
+            for (int lb = 0; lb <= loadLimit; lb++) {
+                List<SplitLabel> bucket = buckets[current][phase][tb][lb];
+                if (bucket == null) {
+                    continue;
+                }
+                for (SplitLabel old : bucket) {
+                    if (old.active && dominatesSplit(old, candidate)) {
+                        return true;
+                    }
                 }
             }
         }
         return false;
     }
 
-    private void removeDominatedSplit(List<SplitLabel>[][][] buckets, SplitLabel candidate,
-                                      int bucketCount, double bucketWidth,
+    private void removeDominatedSplit(List<SplitLabel>[][][][] buckets, SplitLabel candidate,
+                                      int timeBucketCount, double timeBucketWidth,
+                                      int loadBucketCount, double loadBucketWidth,
                                       PricingStats stats) {
         int current = candidate.current;
         int phase = candidate.atPrime ? 1 : 0;
-        int start = timeBucketIndex(candidate.time, bucketWidth, bucketCount);
-        for (int b = start; b < bucketCount; b++) {
-            List<SplitLabel> bucket = buckets[current][phase][b];
-            if (bucket == null || bucket.isEmpty()) {
-                continue;
-            }
-            int write = 0;
-            int size = bucket.size();
-            for (int read = 0; read < size; read++) {
-                SplitLabel old = bucket.get(read);
-                if (old.active && dominatesSplit(candidate, old)) {
-                    old.active = false;
-                    stats.labelsRemovedByDominance++;
-                } else {
-                    bucket.set(write++, old);
+        int startTime = timeBucketIndex(candidate.time, timeBucketWidth, timeBucketCount);
+        int startLoad = loadBucketIndex(candidate.load, loadBucketWidth, loadBucketCount);
+        for (int tb = startTime; tb < timeBucketCount; tb++) {
+            for (int lb = startLoad; lb < loadBucketCount; lb++) {
+                List<SplitLabel> bucket = buckets[current][phase][tb][lb];
+                if (bucket == null || bucket.isEmpty()) {
+                    continue;
                 }
-            }
-            for (int i = size - 1; i >= write; i--) {
-                bucket.remove(i);
+                int write = 0;
+                int size = bucket.size();
+                for (int read = 0; read < size; read++) {
+                    SplitLabel old = bucket.get(read);
+                    if (old.active && dominatesSplit(candidate, old)) {
+                        old.active = false;
+                        stats.labelsRemovedByDominance++;
+                    } else {
+                        bucket.set(write++, old);
+                    }
+                }
+                for (int i = size - 1; i >= write; i--) {
+                    bucket.remove(i);
+                }
             }
         }
     }
@@ -610,12 +633,13 @@ final class PricingSolver {
         return true;
     }
 
-    private List<SplitLabel> splitBucketList(List<SplitLabel>[][][] buckets, int node, boolean atPrime, int bucketIdx) {
+    private List<SplitLabel> splitBucketList(List<SplitLabel>[][][][] buckets, int node, boolean atPrime,
+                                             int timeBucketIdx, int loadBucketIdx) {
         int phase = atPrime ? 1 : 0;
-        List<SplitLabel> bucket = buckets[node][phase][bucketIdx];
+        List<SplitLabel> bucket = buckets[node][phase][timeBucketIdx][loadBucketIdx];
         if (bucket == null) {
             bucket = new ArrayList<>();
-            buckets[node][phase][bucketIdx] = bucket;
+            buckets[node][phase][timeBucketIdx][loadBucketIdx] = bucket;
         }
         return bucket;
     }
@@ -803,11 +827,29 @@ final class PricingSolver {
         return Math.max(1.0, horizon / Math.max(1, bucketCount));
     }
 
+    private double pricingLoadBucketWidth(int bucketCount) {
+        return Math.max(1.0, data.truckCapacity / Math.max(1, bucketCount));
+    }
+
     private static int timeBucketIndex(double time, double bucketWidth, int bucketCount) {
         if (time <= 0.0) {
             return 0;
         }
         int idx = (int) Math.floor(time / bucketWidth);
+        if (idx < 0) {
+            return 0;
+        }
+        if (idx >= bucketCount) {
+            return bucketCount - 1;
+        }
+        return idx;
+    }
+
+    private static int loadBucketIndex(double load, double bucketWidth, int bucketCount) {
+        if (load <= 0.0) {
+            return 0;
+        }
+        int idx = (int) Math.floor(load / bucketWidth);
         if (idx < 0) {
             return 0;
         }
