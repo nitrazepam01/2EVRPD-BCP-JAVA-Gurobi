@@ -114,8 +114,6 @@ final class PricingSolver {
 
         PricingContext context = new PricingContext(data, master, duals, d,
                 bucketCount, bucketWidth, loadBucketCount, loadBucketWidth);
-        ScheduleBucketProfile scheduleProfile = new ScheduleBucketProfile(d, bucketCount, bucketWidth,
-                loadBucketCount, loadBucketWidth, false);
         Label root = Label.root(context);
         queue.add(root);
         bucketList(buckets, 0, 0).add(root);
@@ -174,7 +172,10 @@ final class PricingSolver {
                         bucketCount, bucketWidth, context, forbidden, stats);
                 if (d > 0) {
                     int considered = 0;
-                    for (DroneSchedule schedule : scheduleProfile.forwardSchedules(next, arrival, label.load)) {
+                    List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStart(next, d);
+                    int feasibleByStart = latestStartPrefix(launchSchedules, arrival);
+                    for (int si = 0; si < feasibleByStart; si++) {
+                        DroneSchedule schedule = launchSchedules.get(si);
                         if ((label.coveredMask & schedule.customerMask) != 0L
                                 || (schedule.customerMask & nextBit) != 0L
                                 || forbidden.droneConflict(next, schedule.customerMask)) {
@@ -376,7 +377,7 @@ final class PricingSolver {
         PricingContext context = new PricingContext(data, master, duals, d,
                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth);
         ScheduleBucketProfile scheduleProfile = new ScheduleBucketProfile(d, timeBucketCount, timeBucketWidth,
-                loadBucketCount, loadBucketWidth, true);
+                loadBucketCount, loadBucketWidth);
         SplitLabel root = SplitLabel.root(context);
         queue.add(root);
         splitBucketList(buckets, 0, true, 0, 0).add(root);
@@ -448,7 +449,7 @@ final class PricingSolver {
                                 }
                                 tryDriveSplit(label, next, arrival, d, queue, buckets,
                                         timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                                        context, stats, forwardStateLabels);
+                                        context, stats, forwardStateLabels, scheduleProfile);
                             }
                         }
                     } else {
@@ -519,7 +520,8 @@ final class PricingSolver {
                                double loadBucketWidth,
                                PricingContext context,
                                PricingStats stats,
-                               List<SplitLabel>[][] forwardStateLabels) {
+                               List<SplitLabel>[][] forwardStateLabels,
+                               ScheduleBucketProfile scheduleProfile) {
         double load = label.load + data.demand[next];
         if (label.current == 0) {
             load += d * data.droneEquipmentWeight;
@@ -535,7 +537,7 @@ final class PricingSolver {
                 + context.truckArcTerm(label.current, next);
         SplitLabel nextLabel = new SplitLabel(next, false, label.coveredMask, label, DroneSchedule.EMPTY,
                 arrival, load, rc, nextResidues,
-                0L, reachableDroneMask(next, label.coveredMask, arrival, load, d));
+                0L, reachableDroneMask(next, label.coveredMask, arrival, load, d, scheduleProfile));
         if (isDominatedSplit(buckets, nextLabel, timeBucketCount, timeBucketWidth,
                 loadBucketCount, loadBucketWidth)) {
             stats.labelsDominatedOnInsert++;
@@ -769,19 +771,14 @@ final class PricingSolver {
         return mask;
     }
 
-    private long reachableDroneMask(int launch, long coveredMask, double arrival, double load, int d) {
+    private long reachableDroneMask(int launch, long coveredMask, double arrival, double load, int d,
+                                    ScheduleBucketProfile scheduleProfile) {
         if (launch <= 0 || d <= 0) {
             return 0L;
         }
         long mask = 0L;
-        List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStartUpTo(launch, d);
-        int feasibleByStart = latestStartPrefix(launchSchedules, arrival);
-        for (int si = 0; si < feasibleByStart; si++) {
-            DroneSchedule schedule = launchSchedules.get(si);
+        for (DroneSchedule schedule : scheduleProfile.forwardSchedules(launch, arrival, load)) {
             if ((coveredMask & schedule.customerMask) != 0L) {
-                continue;
-            }
-            if (load + schedule.demand > data.truckCapacity + 1e-7) {
                 continue;
             }
             mask |= schedule.customerMask;
@@ -820,20 +817,13 @@ final class PricingSolver {
     }
 
     private long reachableBackwardDroneMask(int launch, long coveredMask, double latestTime, double remainingLoad,
-                                            int d) {
+                                            int d, ScheduleBucketProfile scheduleProfile) {
         if (launch <= 0 || d <= 0) {
             return 0L;
         }
         long mask = 0L;
-        for (DroneSchedule schedule : schedules.schedulesByLatestStartUpTo(launch, d)) {
+        for (DroneSchedule schedule : scheduleProfile.backwardSchedules(launch, latestTime, remainingLoad)) {
             if ((coveredMask & schedule.customerMask) != 0L) {
-                continue;
-            }
-            if (remainingLoad - schedule.demand < -1e-9) {
-                continue;
-            }
-            double latestBeforePrev = backwardLatestTimeAfterService(launch, latestTime, schedule);
-            if (latestBeforePrev < data.truckTime[0][launch] - 1e-9) {
                 continue;
             }
             mask |= schedule.customerMask;
@@ -900,7 +890,7 @@ final class PricingSolver {
                         label.customerDualCredit + (prev == 0 ? 0.0 : context.customerDual(prev)),
                         label.futureReducedCost + data.truckTime[prev][label.current] + context.truckArcTerm(prev, label.current),
                         0L,
-                        reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d)
+                        reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d, scheduleProfile)
                 );
                 insertBackwardSplit(next, queue, buckets, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                         backwardStateLabels);
@@ -1755,8 +1745,7 @@ final class PricingSolver {
 
         @SuppressWarnings("unchecked")
         ScheduleBucketProfile(int d, int timeBucketCount, double timeBucketWidth,
-                              int loadBucketCount, double loadBucketWidth,
-                              boolean upToD) {
+                              int loadBucketCount, double loadBucketWidth) {
             this.timeBucketCount = Math.max(1, timeBucketCount);
             this.loadBucketCount = Math.max(1, loadBucketCount);
             this.timeBucketWidth = Math.max(1.0, timeBucketWidth);
@@ -1767,9 +1756,7 @@ final class PricingSolver {
                 return;
             }
             for (int launch = 1; launch <= data.n; launch++) {
-                List<DroneSchedule> all = upToD
-                        ? schedules.schedulesByLatestStartUpTo(launch, d)
-                        : schedules.schedulesByLatestStart(launch, d);
+                List<DroneSchedule> all = schedules.schedulesByLatestStartUpTo(launch, d);
                 if (all.isEmpty()) {
                     continue;
                 }
