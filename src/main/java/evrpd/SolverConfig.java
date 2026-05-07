@@ -49,6 +49,8 @@ final class SolverConfig {
     int subsetRowMemoryCandidatePool = 12;
     int subsetRowMemorySeedPrefixes = 6;
     int subsetRowMemorySwapRounds = 2;
+    int subsetRowGreedyTopCustomers = 8;
+    int subsetRowGreedyMaxSetSize = 7;
     boolean useBranching = true;
     boolean useStrongBranching = true;
     int strongBranchPhase1Candidates = 8;
@@ -139,6 +141,8 @@ final class SolverConfig {
         c.subsetRowMemoryCandidatePool = subsetRowMemoryCandidatePool;
         c.subsetRowMemorySeedPrefixes = subsetRowMemorySeedPrefixes;
         c.subsetRowMemorySwapRounds = subsetRowMemorySwapRounds;
+        c.subsetRowGreedyTopCustomers = subsetRowGreedyTopCustomers;
+        c.subsetRowGreedyMaxSetSize = subsetRowGreedyMaxSetSize;
         c.useBranching = useBranching;
         c.useStrongBranching = useStrongBranching;
         c.strongBranchPhase1Candidates = strongBranchPhase1Candidates;

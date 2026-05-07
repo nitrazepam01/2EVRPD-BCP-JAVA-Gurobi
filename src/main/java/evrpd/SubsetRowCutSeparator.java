@@ -35,6 +35,9 @@ final class SubsetRowCutSeparator {
             enumerateCandidates(data, values, existing, candidates, size,
                     config);
         }
+        if (config.useLimitedMemoryRankOne) {
+            addGreedyOddCandidates(data, values, existing, candidates, config);
+        }
         candidates.sort(Comparator.comparingDouble((ScoredCut c) -> c.violation).reversed());
         int limit = Math.min(config.subsetRowMaxCutsPerRound, remainingTotal);
         int perCustomerLimit = config.subsetRowMaxCutsPerCustomerPerRound <= 0
@@ -66,6 +69,36 @@ final class SubsetRowCutSeparator {
                                             SolverConfig config) {
         int[] chosen = new int[size];
         enumerateCandidates(data, values, existing, candidates, chosen, 0, 1, size, config);
+    }
+
+    private static void addGreedyOddCandidates(InstanceData data,
+                                               List<MasterProblem.SolutionValue> values,
+                                               Set<String> existing,
+                                               List<ScoredCut> candidates,
+                                               SolverConfig config) {
+        int maxSize = Math.min(data.n, Math.max(3, config.subsetRowGreedyMaxSetSize));
+        if (maxSize <= Math.max(3, config.subsetRowMaxSetSize)) {
+            return;
+        }
+        int top = Math.min(data.n, Math.max(0, config.subsetRowGreedyTopCustomers));
+        if (top < 3) {
+            return;
+        }
+        int[] ranked = rankCustomers(values, data.n);
+        for (int support = Math.max(3, config.subsetRowMaxSetSize + 1); support <= maxSize; support++) {
+            if ((support & 1) == 0 || support > top) {
+                continue;
+            }
+            int[] chosen = Arrays.copyOf(ranked, support);
+            Arrays.sort(chosen);
+            double tolerance = config.subsetRowViolationTolerance;
+            int[] unitWeights = new int[chosen.length];
+            Arrays.fill(unitWeights, 1);
+            SubsetRowCut cut = selectLimitedMemoryCut(data, values, chosen, unitWeights, 2, tolerance, config);
+            if (cut != null) {
+                addIfViolated(values, existing, candidates, cut, tolerance);
+            }
+        }
     }
 
     private static void enumerateCandidates(InstanceData data,
@@ -593,6 +626,31 @@ final class SubsetRowCutSeparator {
             rankedExtras[i] = ranked.get(i);
         }
         return new MemorySearchContext(inCore, rankedExtras);
+    }
+
+    private static int[] rankCustomers(List<MasterProblem.SolutionValue> values, int n) {
+        double[] scores = new double[n + 1];
+        for (MasterProblem.SolutionValue sv : values) {
+            double value = sv.value;
+            for (int customer = sv.route.covered.nextSetBit(1);
+                 customer >= 0;
+                 customer = sv.route.covered.nextSetBit(customer + 1)) {
+                scores[customer] += value;
+            }
+        }
+        Integer[] boxed = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            boxed[i] = i + 1;
+        }
+        Arrays.sort(boxed, (a, b) -> {
+            int cmp = Double.compare(scores[b], scores[a]);
+            return cmp != 0 ? cmp : Integer.compare(a, b);
+        });
+        int[] ranked = new int[n];
+        for (int i = 0; i < n; i++) {
+            ranked[i] = boxed[i];
+        }
+        return ranked;
     }
 
     private static int[] mergeSupportWithExtras(int[] chosen, int[] rankedExtras, int extraCount) {
