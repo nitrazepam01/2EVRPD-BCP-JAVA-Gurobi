@@ -144,8 +144,11 @@ public final class Main {
                 c.useSplitNodePricing = true;
                 c.useThreeStagePricing = false;
                 c.useInspectionPool = false;
+                c.useProofInspectionPool = false;
                 c.useDualStabilization = false;
                 c.useSprPruning = false;
+                c.useMipProofPricing = false;
+                c.useMipPricingPrecheck = false;
                 c.maxExactNeighborhood = -1;
                 c.maxSchedulesPerExtension = -1;
                 c.maxLabelsPerBucket = Integer.MAX_VALUE;

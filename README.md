@@ -14,6 +14,7 @@ Implemented algorithmic components:
 - Branch-cut-and-price tree with paper-style branching objects: vehicle count, drone count, per-drone-level truck count `u^d`, truck arcs, and drone dispatches.
 - Optional experimental split-node pricing path `--split-pricing`, which uses explicit `V / V'` service/drive phases to get closer to the paper's Section 5.1 pricing graph semantics.
 - `--exact` now automatically enables `--split-pricing`, so the strict proof-oriented mode runs on the pricing path that is structurally closest to the paper's Section 5.1 graph.
+- In `--exact` mode, proof-inspection shortcuts and the Gurobi MIP proof fallback are also disabled, so the strict path relies on the labeling-based pricing engine rather than auxiliary proof shortcuts.
 - Section 6 style restricted heuristic parameters: `--Dh`, `--wh`, `--kh`, `--ph`.
 - Diversified heuristic route pool, reachability-priority insertion routes, route-order local refinement, and optional incumbent local search.
 
