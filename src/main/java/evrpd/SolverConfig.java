@@ -50,7 +50,7 @@ final class SolverConfig {
     int subsetRowMemorySeedPrefixes = 6;
     int subsetRowMemorySwapRounds = 2;
     int subsetRowGreedyTopCustomers = 8;
-    int subsetRowGreedyMaxSetSize = 7;
+    int subsetRowGreedyMaxSetSize = 9;
     boolean useBranching = true;
     boolean useStrongBranching = true;
     int strongBranchPhase1Candidates = 8;
