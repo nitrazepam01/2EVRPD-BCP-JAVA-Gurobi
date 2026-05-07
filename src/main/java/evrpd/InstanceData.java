@@ -37,6 +37,7 @@ final class InstanceData {
     final double[][] droneTime;
     final boolean[][] truckArcPossible;
     final int[][] truckSuccessors;
+    final int[][] truckPredecessors;
     final boolean[][] droneReachable;
     final int[][] droneNeighbors;
     final int maxNeighborhood;
@@ -92,6 +93,7 @@ final class InstanceData {
         this.droneTime = new double[n + 1][n + 1];
         this.truckArcPossible = new boolean[n + 1][n + 1];
         this.truckSuccessors = new int[n + 1][];
+        this.truckPredecessors = new int[n + 1][];
         this.droneReachable = new boolean[n + 1][n + 1];
         this.droneNeighbors = new int[n + 1][];
 
@@ -111,6 +113,22 @@ final class InstanceData {
                 }
             }
             truckSuccessors[i] = successors.stream().mapToInt(Integer::intValue).toArray();
+        }
+        for (int j = 0; j <= n; j++) {
+            List<Integer> predecessors = new ArrayList<>();
+            for (int i = 0; i <= n; i++) {
+                if (i == j) {
+                    continue;
+                }
+                if (j == 0) {
+                    if (i > 0) {
+                        predecessors.add(i);
+                    }
+                } else if (truckArcPossible[i][j]) {
+                    predecessors.add(i);
+                }
+            }
+            truckPredecessors[j] = predecessors.stream().mapToInt(Integer::intValue).toArray();
         }
 
         int maxN = 0;

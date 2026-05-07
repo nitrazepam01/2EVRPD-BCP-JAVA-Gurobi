@@ -1257,6 +1257,7 @@ final class PricingSolver {
         private final double[][] droneDispatchTerm;
         private final double[] customerDuals;
         private final int[][] sortedSuccessors;
+        private final int[][] sortedPredecessors;
         private double branchConstantTerm;
         private final Map<DroneSchedule, Double> scheduleCache = new HashMap<>();
 
@@ -1269,6 +1270,7 @@ final class PricingSolver {
             this.droneDispatchTerm = new double[data.n + 1][data.n + 1];
             this.customerDuals = duals.customer;
             this.sortedSuccessors = new int[data.n + 1][];
+            this.sortedPredecessors = new int[data.n + 1][];
 
             for (int c = 0; c < cuts.size(); c++) {
                 AdaptedRoundedCapacityCut cut = cuts.get(c);
@@ -1320,6 +1322,19 @@ final class PricingSolver {
                     sortedSuccessors[i][p] = boxed[p];
                 }
             }
+            for (int j = 0; j <= data.n; j++) {
+                Integer[] boxed = new Integer[data.truckPredecessors[j].length];
+                for (int p = 0; p < boxed.length; p++) {
+                    boxed[p] = data.truckPredecessors[j][p];
+                }
+                final int to = j;
+                java.util.Arrays.sort(boxed, Comparator.comparingDouble(i ->
+                        data.truckTime[i][to] + truckArcTerm[i][to] - customerDuals[to]));
+                sortedPredecessors[j] = new int[boxed.length];
+                for (int p = 0; p < boxed.length; p++) {
+                    sortedPredecessors[j][p] = boxed[p];
+                }
+            }
         }
 
         double truckArcTerm(int from, int to) {
@@ -1328,6 +1343,10 @@ final class PricingSolver {
 
         int[] successors(int current) {
             return sortedSuccessors[current];
+        }
+
+        int[] predecessors(int current) {
+            return sortedPredecessors[current];
         }
 
         double branchConstantTerm() {

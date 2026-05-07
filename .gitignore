@@ -1,4 +1,6 @@
 out/
+out_prev*/
+out_build_tmp*/
 *.class
 
 benchmark_logs/
