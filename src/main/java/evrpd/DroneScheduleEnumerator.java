@@ -15,6 +15,7 @@ final class DroneScheduleEnumerator {
     final SolverConfig config;
     final List<DroneSchedule>[][] schedulesByLaunchAndD;
     final List<DroneSchedule>[][] schedulesByLaunchAndDLatestStart;
+    final List<DroneSchedule>[][] schedulesByLaunchAndUpToDLatestStart;
     final Map<Long, List<DroneSchedule>>[][] schedulesByLaunchDAndMask;
     final int[] neighborhoodSize;
     final Map<SprKey, MixedSprProfile> sprProfileCache = new HashMap<>();
@@ -30,12 +31,14 @@ final class DroneScheduleEnumerator {
         this.config = config;
         this.schedulesByLaunchAndD = new List[data.n + 1][data.maxDronesPerTruck + 1];
         this.schedulesByLaunchAndDLatestStart = new List[data.n + 1][data.maxDronesPerTruck + 1];
+        this.schedulesByLaunchAndUpToDLatestStart = new List[data.n + 1][data.maxDronesPerTruck + 1];
         this.schedulesByLaunchDAndMask = new Map[data.n + 1][data.maxDronesPerTruck + 1];
         this.neighborhoodSize = new int[data.n + 1];
         for (int i = 0; i <= data.n; i++) {
             for (int d = 0; d <= data.maxDronesPerTruck; d++) {
                 schedulesByLaunchAndD[i][d] = new ArrayList<>();
                 schedulesByLaunchAndDLatestStart[i][d] = new ArrayList<>();
+                schedulesByLaunchAndUpToDLatestStart[i][d] = new ArrayList<>();
             }
         }
     }
@@ -49,6 +52,7 @@ final class DroneScheduleEnumerator {
         if (config.useSprPruning) {
             applySprPruning();
         }
+        buildUpToDLatestStartIndex();
         totalSchedules = 0;
         totalDroneArcs = 0;
         for (int i = 1; i <= data.n; i++) {
@@ -79,6 +83,13 @@ final class DroneScheduleEnumerator {
             return List.of();
         }
         return schedulesByLaunchAndDLatestStart[launch][d];
+    }
+
+    List<DroneSchedule> schedulesByLatestStartUpTo(int launch, int d) {
+        if (launch < 1 || launch > data.n || d < 1 || d > data.maxDronesPerTruck) {
+            return List.of();
+        }
+        return schedulesByLaunchAndUpToDLatestStart[launch][d];
     }
 
     boolean hasNeighborhoodTruncation() {
@@ -255,6 +266,23 @@ final class DroneScheduleEnumerator {
                         .comparingDouble((DroneSchedule s) -> -s.latestStart)
                         .thenComparingInt(s -> -s.customers.length)
                         .thenComparingDouble(s -> s.makespan));
+            }
+        }
+    }
+
+    private void buildUpToDLatestStartIndex() {
+        for (int launch = 1; launch <= data.n; launch++) {
+            List<DroneSchedule> aggregate = new ArrayList<>();
+            for (int d = 1; d <= data.maxDronesPerTruck; d++) {
+                aggregate.addAll(schedulesByLaunchAndDLatestStart[launch][d]);
+                List<DroneSchedule> upTo = schedulesByLaunchAndUpToDLatestStart[launch][d];
+                upTo.clear();
+                upTo.addAll(aggregate);
+                upTo.sort(Comparator
+                        .comparingDouble((DroneSchedule s) -> -s.latestStart)
+                        .thenComparingInt(s -> -s.customers.length)
+                        .thenComparingDouble(s -> s.makespan)
+                        .thenComparingInt(s -> s.droneCount));
             }
         }
     }

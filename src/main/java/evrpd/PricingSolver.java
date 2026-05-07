@@ -417,7 +417,7 @@ final class PricingSolver {
                         timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                         context, forbidden, stats);
                 if (d > 0) {
-                    List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStart(label.current, d);
+                    List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStartUpTo(label.current, d);
                     int feasibleByStart = latestStartPrefix(launchSchedules, label.time);
                     for (int si = 0; si < feasibleByStart; si++) {
                         DroneSchedule schedule = launchSchedules.get(si);
@@ -695,7 +695,7 @@ final class PricingSolver {
             return 0L;
         }
         long mask = 0L;
-        List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStart(launch, d);
+        List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStartUpTo(launch, d);
         int feasibleByStart = latestStartPrefix(launchSchedules, arrival);
         for (int si = 0; si < feasibleByStart; si++) {
             DroneSchedule schedule = launchSchedules.get(si);
