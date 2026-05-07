@@ -974,7 +974,8 @@ final class DroneScheduleEnumerator {
         }
         List<List<Integer>> paths = new ArrayList<>();
         paths.add(path);
-        return new DroneSchedule(launch, 1, mask, customers, totalDemand, completion, latest, paths);
+        return new DroneSchedule(launch, 1, mask, customers, totalDemand, completion, latest, paths,
+                new double[]{completion}, new double[]{latest});
     }
 
     private void addPareto(List<DroneSchedule> list, DroneSchedule candidate) {

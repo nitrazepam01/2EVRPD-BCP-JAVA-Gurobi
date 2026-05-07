@@ -6,7 +6,7 @@ import java.util.List;
 
 final class DroneSchedule {
     static final DroneSchedule EMPTY = new DroneSchedule(0, 0, 0, new int[0], 0.0,
-            0.0, Double.POSITIVE_INFINITY, Collections.emptyList());
+            0.0, Double.POSITIVE_INFINITY, Collections.emptyList(), new double[0], new double[0]);
 
     final int launch;
     final int droneCount;
@@ -17,6 +17,8 @@ final class DroneSchedule {
     final double makespan;
     final double latestStart;
     final List<List<Integer>> dronePaths;
+    final double[] pathDurations;
+    final double[] pathLatestStarts;
 
     DroneSchedule(
             int launch,
@@ -26,7 +28,9 @@ final class DroneSchedule {
             double demand,
             double makespan,
             double latestStart,
-            List<List<Integer>> dronePaths) {
+            List<List<Integer>> dronePaths,
+            double[] pathDurations,
+            double[] pathLatestStarts) {
         this.launch = launch;
         this.droneCount = droneCount;
         this.localMask = localMask;
@@ -46,6 +50,8 @@ final class DroneSchedule {
             copy.add(Collections.unmodifiableList(new ArrayList<>(path)));
         }
         this.dronePaths = Collections.unmodifiableList(copy);
+        this.pathDurations = java.util.Arrays.copyOf(pathDurations, pathDurations.length);
+        this.pathLatestStarts = java.util.Arrays.copyOf(pathLatestStarts, pathLatestStarts.length);
     }
 
     boolean isEmpty() {
@@ -62,6 +68,13 @@ final class DroneSchedule {
         List<List<Integer>> paths = new ArrayList<>();
         paths.addAll(a.dronePaths);
         paths.addAll(b.dronePaths);
-        return new DroneSchedule(launch, d, mask, customers, demand, makespan, latest, paths);
+        double[] pathDurations = new double[a.pathDurations.length + b.pathDurations.length];
+        System.arraycopy(a.pathDurations, 0, pathDurations, 0, a.pathDurations.length);
+        System.arraycopy(b.pathDurations, 0, pathDurations, a.pathDurations.length, b.pathDurations.length);
+        double[] pathLatestStarts = new double[a.pathLatestStarts.length + b.pathLatestStarts.length];
+        System.arraycopy(a.pathLatestStarts, 0, pathLatestStarts, 0, a.pathLatestStarts.length);
+        System.arraycopy(b.pathLatestStarts, 0, pathLatestStarts, a.pathLatestStarts.length, b.pathLatestStarts.length);
+        return new DroneSchedule(launch, d, mask, customers, demand, makespan, latest, paths,
+                pathDurations, pathLatestStarts);
     }
 }

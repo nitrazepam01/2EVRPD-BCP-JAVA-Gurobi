@@ -1220,14 +1220,11 @@ final class PricingSolver {
             return true;
         }
         double forwardArrival = forwardLabel.time - Math.max(data.truckService[forwardLabel.current], forward.makespan);
-        double[] forwardReady = new double[forward.dronePaths.size()];
-        for (int i = 0; i < forward.dronePaths.size(); i++) {
-            forwardReady[i] = forwardArrival + dronePathDuration(forward.launch, forward.dronePaths.get(i));
+        double[] forwardReady = new double[forward.pathDurations.length];
+        for (int i = 0; i < forward.pathDurations.length; i++) {
+            forwardReady[i] = forwardArrival + forward.pathDurations[i];
         }
-        double[] backwardLatest = new double[backward.dronePaths.size()];
-        for (int i = 0; i < backward.dronePaths.size(); i++) {
-            backwardLatest[i] = dronePathLatestStart(backward.launch, backward.dronePaths.get(i));
-        }
+        double[] backwardLatest = java.util.Arrays.copyOf(backward.pathLatestStarts, backward.pathLatestStarts.length);
         java.util.Arrays.sort(forwardReady);
         java.util.Arrays.sort(backwardLatest);
         int bi = 0;
@@ -1241,28 +1238,6 @@ final class PricingSolver {
             bi++;
         }
         return true;
-    }
-
-    private double dronePathDuration(int launch, List<Integer> path) {
-        double duration = 0.0;
-        for (int customer : path) {
-            duration += data.setupTime + data.droneTime[launch][customer]
-                    + data.droneService[customer] + data.droneTime[customer][launch];
-        }
-        return duration;
-    }
-
-    private double dronePathLatestStart(int launch, List<Integer> path) {
-        double completion = 0.0;
-        double latest = Double.POSITIVE_INFINITY;
-        for (int customer : path) {
-            completion += data.setupTime + data.droneTime[launch][customer]
-                    + data.droneService[customer] + data.droneTime[customer][launch];
-            double latestForJob = data.deadline[customer] + data.droneService[customer]
-                    + data.droneTime[customer][launch] - completion;
-            latest = Math.min(latest, latestForJob);
-        }
-        return latest;
     }
 
     private boolean isDominatedBackwardSplit(List<BackwardSplitLabel>[][][][] buckets, BackwardSplitLabel candidate,
