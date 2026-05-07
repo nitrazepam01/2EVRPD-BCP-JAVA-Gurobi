@@ -1053,12 +1053,31 @@ final class PricingSolver {
         }
     }
 
+    private void compactActiveStateLabels(List<SplitLabel>[][] forwardStateLabels,
+                                          List<BackwardSplitLabel>[][] backwardStateLabels) {
+        if (forwardStateLabels != null) {
+            for (int node = 0; node <= data.n; node++) {
+                for (int phase = 0; phase <= 1; phase++) {
+                    compactActiveSplitLabels(forwardStateLabels[node][phase]);
+                }
+            }
+        }
+        if (backwardStateLabels != null) {
+            for (int node = 0; node <= data.n; node++) {
+                for (int phase = 0; phase <= 1; phase++) {
+                    compactActiveBackwardLabels(backwardStateLabels[node][phase]);
+                }
+            }
+        }
+    }
+
     private void joinSplitFrontiers(int d, DualValues duals, MasterProblem master,
                                     Set<String> existingSignatures, Set<String> generatedSignatures,
                                     ForbiddenContext forbidden, RequiredContext required,
                                     CandidatePool candidatePool, PricingStats stats,
                                     List<SplitLabel>[][] forwardStateLabels,
                                     List<BackwardSplitLabel>[][] backwardStateLabels) {
+        compactActiveStateLabels(forwardStateLabels, backwardStateLabels);
         for (int node = 1; node <= data.n; node++) {
             for (int phase = 0; phase <= 1; phase++) {
                 List<SplitLabel> forward = forwardStateLabels[node][phase];
@@ -1137,6 +1156,40 @@ final class PricingSolver {
             stops.add(0);
         }
         return new PathFragment(stops, schedules);
+    }
+
+    private static void compactActiveSplitLabels(List<SplitLabel> labels) {
+        if (labels == null || labels.isEmpty()) {
+            return;
+        }
+        int write = 0;
+        int size = labels.size();
+        for (int read = 0; read < size; read++) {
+            SplitLabel label = labels.get(read);
+            if (label.active) {
+                labels.set(write++, label);
+            }
+        }
+        for (int i = size - 1; i >= write; i--) {
+            labels.remove(i);
+        }
+    }
+
+    private static void compactActiveBackwardLabels(List<BackwardSplitLabel> labels) {
+        if (labels == null || labels.isEmpty()) {
+            return;
+        }
+        int write = 0;
+        int size = labels.size();
+        for (int read = 0; read < size; read++) {
+            BackwardSplitLabel label = labels.get(read);
+            if (label.active) {
+                labels.set(write++, label);
+            }
+        }
+        for (int i = size - 1; i >= write; i--) {
+            labels.remove(i);
+        }
     }
 
     private boolean isDominatedBackwardSplit(List<BackwardSplitLabel>[][][][] buckets, BackwardSplitLabel candidate,
