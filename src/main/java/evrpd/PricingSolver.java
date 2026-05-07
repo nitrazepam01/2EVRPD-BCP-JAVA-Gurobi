@@ -1248,6 +1248,57 @@ final class PricingSolver {
         }
     }
 
+    // Backward split labels are not wired into pricing yet.
+    // They are the scalar-state counterpart of the forward split labels above and
+    // define the state shape for the next bidirectional refactor:
+    //   node in V  <-(reverse truck arc)-  node in V'
+    //   node in V' <-(reverse service/schedule)- node in V
+    private static final class BackwardSplitLabel {
+        final int current;
+        final boolean atPrime;
+        final long coveredMask;
+        final BackwardSplitLabel parent;
+        final DroneSchedule schedule;
+        final int depth;
+        final double latestTime;
+        final double remainingLoad;
+        final double futureReducedCost;
+        final long reachableTruckMask;
+        final long reachableDroneMask;
+
+        BackwardSplitLabel(int current, boolean atPrime, long coveredMask, BackwardSplitLabel parent,
+                           DroneSchedule schedule, int depth, double latestTime, double remainingLoad,
+                           double futureReducedCost, long reachableTruckMask, long reachableDroneMask) {
+            this.current = current;
+            this.atPrime = atPrime;
+            this.coveredMask = coveredMask;
+            this.parent = parent;
+            this.schedule = schedule;
+            this.depth = depth;
+            this.latestTime = latestTime;
+            this.remainingLoad = remainingLoad;
+            this.futureReducedCost = futureReducedCost;
+            this.reachableTruckMask = reachableTruckMask;
+            this.reachableDroneMask = reachableDroneMask;
+        }
+
+        static BackwardSplitLabel root(InstanceData data, int d) {
+            return new BackwardSplitLabel(
+                    0,
+                    false,
+                    0L,
+                    null,
+                    DroneSchedule.EMPTY,
+                    0,
+                    data.deadline[0],
+                    data.truckCapacity - d * data.droneEquipmentWeight,
+                    0.0,
+                    0L,
+                    0L
+            );
+        }
+    }
+
     private static final class PricingContext {
         private final List<AdaptedRoundedCapacityCut> cuts;
         private final List<SubsetRowCut> subsetRowCuts;
