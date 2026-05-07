@@ -492,7 +492,7 @@ final class PricingSolver {
         }
         if (config.useSplitBidirectional && forwardStateLabels != null && backwardStateLabels != null) {
             joinSplitFrontiers(d, duals, master, existingSignatures, generatedSignatures,
-                    forbidden, required, candidatePool, stats, forwardStateLabels, backwardStateLabels);
+                    forbidden, required, candidatePool, stats, context, forwardStateLabels, backwardStateLabels);
         }
         if (!queue.isEmpty()) {
             stats.labelLimitHit = true;
@@ -1009,6 +1009,7 @@ final class PricingSolver {
                               Set<String> existingSignatures, Set<String> generatedSignatures,
                               ForbiddenContext forbidden, RequiredContext required,
                               CandidatePool candidatePool, PricingStats stats,
+                              PricingContext context,
                               List<BackwardSplitLabel> backwardLabels) {
         if (backwardLabels == null || backwardLabels.isEmpty()) {
             return;
@@ -1039,6 +1040,11 @@ final class PricingSolver {
                 joinLoadLimit += backward.schedule.demand;
             }
             if (forwardLabel.load > joinLoadLimit + 1e-9) {
+                continue;
+            }
+            double rcLowerBound = forwardLabel.reducedCostSoFar + backward.futureReducedCost
+                    - duals.vehicle - d * duals.drone + context.branchConstantTerm();
+            if (rcLowerBound >= -1e-9) {
                 continue;
             }
             RouteColumn joined = joinSplitLabels(forwardLabel, backward, d);
@@ -1075,6 +1081,7 @@ final class PricingSolver {
                                     Set<String> existingSignatures, Set<String> generatedSignatures,
                                     ForbiddenContext forbidden, RequiredContext required,
                                     CandidatePool candidatePool, PricingStats stats,
+                                    PricingContext context,
                                     List<SplitLabel>[][] forwardStateLabels,
                                     List<BackwardSplitLabel>[][] backwardStateLabels) {
         compactActiveStateLabels(forwardStateLabels, backwardStateLabels);
@@ -1090,7 +1097,7 @@ final class PricingSolver {
                         continue;
                     }
                     tryJoinSplit(fwd, d, duals, master, existingSignatures, generatedSignatures,
-                            forbidden, required, candidatePool, stats, backward);
+                            forbidden, required, candidatePool, stats, context, backward);
                 }
             }
         }
