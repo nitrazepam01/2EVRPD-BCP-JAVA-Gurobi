@@ -1035,6 +1035,9 @@ final class PricingSolver {
                 continue;
             }
             double joinLoadLimit = backward.remainingLoad + data.demand[forwardLabel.current];
+            if (!forwardLabel.atPrime && !backward.schedule.isEmpty()) {
+                joinLoadLimit += backward.schedule.demand;
+            }
             if (forwardLabel.load > joinLoadLimit + 1e-9) {
                 continue;
             }
