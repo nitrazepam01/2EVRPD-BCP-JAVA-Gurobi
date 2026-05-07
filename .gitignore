@@ -23,6 +23,7 @@ benchmark_logs_180s*/
 bpc_extracted.txt
 bpc.txt
 bpc_page*.png
+sources.tmp
 
 .idea/
 *.iml
