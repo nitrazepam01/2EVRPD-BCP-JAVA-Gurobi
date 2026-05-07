@@ -1,0 +1,24 @@
+The number of customers
+
+the number of trucks K_v
+the number of drones  K_d
+the max number of drones each truck can carry   k_0
+the capacity of trucks  Q
+the weight of each drone and the corresponding equipments to settle into trucks  q_1^d
+the weight of each drone   q
+loading&charging time  t_0
+vel^v
+vel^d
+energy capacity of drones  B_c (J)
+the parameter in energy function (J/s*kg)
+
+in 10, 15, 20 instances:
+
+distance martix  d_ij
+
+node id, Node Number, robot accessible (f_d), Demand, start of time window(not use), end of time window, Service Time of a driver, Service Time of a robot
+
+in 35 instances:
+
+node id, x coordinate, y coordinate, demand size, start of time window(not use), end of time window, service time(both trucks and drones)
+

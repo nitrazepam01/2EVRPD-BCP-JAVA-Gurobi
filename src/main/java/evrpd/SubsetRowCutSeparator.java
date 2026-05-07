@@ -1,0 +1,594 @@
+package evrpd;
+
+import com.gurobi.gurobi.GRBException;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+
+final class SubsetRowCutSeparator {
+    private SubsetRowCutSeparator() {
+    }
+
+    static List<SubsetRowCut> separate(InstanceData data, MasterProblem master,
+                                       SolverConfig config) throws GRBException {
+        if (config.subsetRowMaxCutsPerRound <= 0) {
+            return List.of();
+        }
+        int remainingTotal = config.subsetRowMaxTotalCuts <= 0
+                ? Integer.MAX_VALUE
+                : config.subsetRowMaxTotalCuts - master.subsetRowCuts().size();
+        if (remainingTotal <= 0) {
+            return List.of();
+        }
+        List<MasterProblem.SolutionValue> values = master.solutionValues();
+        List<ScoredCut> candidates = new ArrayList<>();
+        Set<String> existing = new HashSet<>();
+        for (SubsetRowCut cut : master.subsetRowCuts()) {
+            existing.add(cut.key);
+        }
+        int maxSize = Math.min(data.n, Math.max(3, config.subsetRowMaxSetSize));
+        for (int size = 3; size <= maxSize; size++) {
+            enumerateCandidates(data, values, existing, candidates, size,
+                    config);
+        }
+        candidates.sort(Comparator.comparingDouble((ScoredCut c) -> c.violation).reversed());
+        int limit = Math.min(config.subsetRowMaxCutsPerRound, remainingTotal);
+        int perCustomerLimit = config.subsetRowMaxCutsPerCustomerPerRound <= 0
+                ? Integer.MAX_VALUE
+                : config.subsetRowMaxCutsPerCustomerPerRound;
+        int[] perCustomer = new int[data.n + 1];
+        List<SubsetRowCut> out = new ArrayList<>();
+        for (ScoredCut candidate : candidates) {
+            if (out.size() >= limit) {
+                break;
+            }
+            SubsetRowCut cut = candidate.cut;
+            if (hitsPerCustomerLimit(cut, perCustomer, perCustomerLimit)) {
+                continue;
+            }
+            out.add(cut);
+            for (int customer : cut.customers) {
+                perCustomer[customer]++;
+            }
+        }
+        return out;
+    }
+
+    private static void enumerateCandidates(InstanceData data,
+                                            List<MasterProblem.SolutionValue> values,
+                                            Set<String> existing,
+                                            List<ScoredCut> candidates,
+                                            int size,
+                                            SolverConfig config) {
+        int[] chosen = new int[size];
+        enumerateCandidates(data, values, existing, candidates, chosen, 0, 1, size, config);
+    }
+
+    private static void enumerateCandidates(InstanceData data,
+                                            List<MasterProblem.SolutionValue> values,
+                                            Set<String> existing,
+                                            List<ScoredCut> candidates,
+                                            int[] chosen,
+                                            int depth,
+                                            int start,
+                                            int size,
+                                            SolverConfig config) {
+        if (depth == size) {
+            evaluateTemplates(data, values, existing, candidates, chosen, config);
+            return;
+        }
+        int remaining = size - depth - 1;
+        for (int customer = start; customer <= data.n - remaining; customer++) {
+            chosen[depth] = customer;
+            enumerateCandidates(data, values, existing, candidates, chosen,
+                    depth + 1, customer + 1, size, config);
+        }
+    }
+
+    private static boolean hitsPerCustomerLimit(SubsetRowCut cut, int[] perCustomer, int limit) {
+        for (int customer : cut.customers) {
+            if (perCustomer[customer] >= limit) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void evaluateTemplates(InstanceData data,
+                                          List<MasterProblem.SolutionValue> values,
+                                          Set<String> existing,
+                                          List<ScoredCut> candidates,
+                                          int[] chosen,
+                                          SolverConfig config) {
+        double tolerance = config.subsetRowViolationTolerance;
+        if ((chosen.length & 1) == 1) {
+            addIfViolated(values, existing, candidates, new SubsetRowCut(chosen), tolerance);
+        }
+        if (chosen.length > 5) {
+            return;
+        }
+        int size = chosen.length;
+        int[] weights = new int[size];
+
+        Arrays.fill(weights, 2);
+        addRankOneTemplate(data, values, existing, candidates, chosen, weights, 3, config);
+
+        Arrays.fill(weights, 1);
+        for (int i = 0; i < size; i++) {
+            weights[i] = 2;
+            addRankOneTemplate(data, values, existing, candidates, chosen, weights, 3, config);
+            weights[i] = 1;
+        }
+
+        Arrays.fill(weights, 1);
+        for (int i = 0; i < size; i++) {
+            for (int j = i + 1; j < size; j++) {
+                weights[i] = 2;
+                weights[j] = 2;
+                addRankOneTemplate(data, values, existing, candidates, chosen, weights, 3, config);
+                weights[i] = 1;
+                weights[j] = 1;
+            }
+        }
+
+        Arrays.fill(weights, 3);
+        addRankOneTemplate(data, values, existing, candidates, chosen, weights, 4, config);
+
+        Arrays.fill(weights, 1);
+        for (int i = 0; i < size; i++) {
+            weights[i] = 3;
+            addRankOneTemplate(data, values, existing, candidates, chosen, weights, 4, config);
+            weights[i] = 1;
+        }
+
+        Arrays.fill(weights, 1);
+        for (int i = 0; i < size; i++) {
+            for (int j = i + 1; j < size; j++) {
+                weights[i] = 3;
+                weights[j] = 3;
+                addRankOneTemplate(data, values, existing, candidates, chosen, weights, 4, config);
+                weights[i] = 1;
+                weights[j] = 1;
+            }
+        }
+    }
+
+    private static void addRankOneTemplate(InstanceData data,
+                                           List<MasterProblem.SolutionValue> values,
+                                           Set<String> existing,
+                                            List<ScoredCut> candidates,
+                                            int[] chosen,
+                                            int[] weights,
+                                            int denominator,
+                                            SolverConfig config) {
+        double tolerance = config.subsetRowViolationTolerance;
+        boolean limitedMemoryMode = config.useLimitedMemoryRankOne;
+        if (!limitedMemoryMode) {
+            addIfViolated(values, existing, candidates,
+                    new SubsetRowCut(chosen, weights, denominator, false), tolerance);
+            return;
+        }
+        SubsetRowCut cut = selectLimitedMemoryCut(data, values, chosen, weights, denominator, tolerance, config);
+        if (cut == null) {
+            return;
+        }
+        addIfViolated(values, existing, candidates, cut, tolerance);
+    }
+
+    private static double addIfViolated(List<MasterProblem.SolutionValue> values,
+                                        Set<String> existing,
+                                        List<ScoredCut> candidates,
+                                        SubsetRowCut cut,
+                                        double tolerance) {
+        if (existing.contains(cut.key)) {
+            return Double.NEGATIVE_INFINITY;
+        }
+        double violation = violation(values, cut);
+        if (violation > tolerance) {
+            candidates.add(new ScoredCut(cut, violation));
+        }
+        return violation;
+    }
+
+    private static double violation(List<MasterProblem.SolutionValue> values,
+                                    SubsetRowCut cut) {
+        double lhs = 0.0;
+        for (MasterProblem.SolutionValue sv : values) {
+            lhs += sv.value * cut.coeff(sv.route);
+        }
+        return lhs - cut.rhs;
+    }
+
+    private static SubsetRowCut selectLimitedMemoryCut(InstanceData data,
+                                                       List<MasterProblem.SolutionValue> values,
+                                                       int[] chosen,
+                                                       int[] weights,
+                                                       int denominator,
+                                                       double tolerance,
+                                                       SolverConfig config) {
+        int[] fullMemory = allCustomers(data.n);
+        MemoryCandidate fullCandidate = evaluateMemory(values, chosen, weights, denominator, fullMemory);
+        if (fullCandidate.violation <= tolerance) {
+            return null;
+        }
+        double targetViolation = Math.max(tolerance + 1e-9,
+                fullCandidate.violation * config.subsetRowMemoryRetention);
+        MemorySearchContext context = buildMemorySearchContext(data.n, values, chosen);
+        List<int[]> seeds = buildSeedMemories(data.n, chosen, context, config);
+        MemoryCandidate best = fullCandidate;
+        for (int[] seed : seeds) {
+            MemoryCandidate candidate = pruneMemory(values, chosen, weights, denominator,
+                    seed, targetViolation, context.inCore);
+            if (candidate.violation <= tolerance) {
+                continue;
+            }
+            candidate = improveMemoryBySwaps(values, chosen, weights, denominator,
+                    candidate, targetViolation, tolerance, context, config);
+            if (betterMemory(candidate, best, targetViolation)) {
+                best = candidate;
+            }
+        }
+        return new SubsetRowCut(chosen, weights, denominator, true, best.memory);
+    }
+
+    private static MemoryCandidate improveMemoryBySwaps(List<MasterProblem.SolutionValue> values,
+                                                        int[] chosen,
+                                                        int[] weights,
+                                                        int denominator,
+                                                        MemoryCandidate start,
+                                                        double targetViolation,
+                                                        double tolerance,
+                                                        MemorySearchContext context,
+                                                        SolverConfig config) {
+        MemoryCandidate best = start;
+        List<Integer> current = new ArrayList<>();
+        for (int customer : start.memory) {
+            current.add(customer);
+        }
+        int rounds = Math.max(0, config.subsetRowMemorySwapRounds);
+        int candidateLimit = Math.min(context.rankedExtras.length,
+                Math.max(0, config.subsetRowMemoryCandidatePool));
+        for (int round = 0; round < rounds; round++) {
+            MemoryCandidate bestRound = best;
+            List<Integer> bestRoundMemory = null;
+            Set<Integer> currentSet = new HashSet<>(current);
+            for (int idx = 0; idx < current.size(); idx++) {
+                int removed = current.get(idx);
+                if (context.inCore[removed]) {
+                    continue;
+                }
+                for (int p = 0; p < candidateLimit; p++) {
+                    int added = context.rankedExtras[p];
+                    if (currentSet.contains(added)) {
+                        continue;
+                    }
+                    List<Integer> swapped = new ArrayList<>(current);
+                    swapped.set(idx, added);
+                    int[] swappedMemory = toSortedArray(swapped);
+                    MemoryCandidate candidate = evaluateMemory(values, chosen, weights, denominator, swappedMemory);
+                    if (candidate.violation <= tolerance) {
+                        continue;
+                    }
+                    candidate = pruneMemory(values, chosen, weights, denominator,
+                            candidate.memory, targetViolation, context.inCore);
+                    if (candidate.violation <= tolerance) {
+                        continue;
+                    }
+                    if (betterMemory(candidate, bestRound, targetViolation)) {
+                        bestRound = candidate;
+                        bestRoundMemory = new ArrayList<>();
+                        for (int customer : candidate.memory) {
+                            bestRoundMemory.add(customer);
+                        }
+                    }
+                }
+            }
+            if (bestRound == best || bestRoundMemory == null) {
+                break;
+            }
+            best = bestRound;
+            current = bestRoundMemory;
+        }
+        return best;
+    }
+
+    private static MemoryCandidate pruneMemory(List<MasterProblem.SolutionValue> values,
+                                               int[] chosen,
+                                               int[] weights,
+                                               int denominator,
+                                               int[] memory,
+                                               double targetViolation,
+                                               boolean[] inCore) {
+        List<Integer> current = new ArrayList<>();
+        for (int customer : memory) {
+            current.add(customer);
+        }
+        MemoryCandidate best = evaluateMemory(values, chosen, weights, denominator, memory);
+        boolean improved = true;
+        while (improved) {
+            improved = false;
+            MemoryCandidate bestRemoval = null;
+            int bestRemovalIdx = -1;
+            for (int idx = 0; idx < current.size(); idx++) {
+                int customer = current.get(idx);
+                if (inCore[customer]) {
+                    continue;
+                }
+                int[] candidateMemory = removeAt(current, idx);
+                MemoryCandidate candidate = evaluateMemory(values, chosen, weights, denominator, candidateMemory);
+                if (candidate.violation + 1e-9 < targetViolation) {
+                    continue;
+                }
+                if (bestRemoval == null
+                        || candidate.violation > bestRemoval.violation + 1e-9
+                        || (Math.abs(candidate.violation - bestRemoval.violation) <= 1e-9
+                        && candidate.memory.length < bestRemoval.memory.length)) {
+                    bestRemoval = candidate;
+                    bestRemovalIdx = idx;
+                }
+            }
+            if (bestRemovalIdx >= 0 && bestRemoval != null) {
+                current.remove(bestRemovalIdx);
+                best = bestRemoval;
+                improved = true;
+            }
+        }
+        return best;
+    }
+
+    private static MemoryCandidate evaluateMemory(List<MasterProblem.SolutionValue> values,
+                                                  int[] chosen,
+                                                  int[] weights,
+                                                  int denominator,
+                                                  int[] memory) {
+        int[] sorted = Arrays.copyOf(memory, memory.length);
+        Arrays.sort(sorted);
+        SubsetRowCut cut = new SubsetRowCut(chosen, weights, denominator, true, sorted);
+        return new MemoryCandidate(sorted, violation(values, cut));
+    }
+
+    private static boolean betterMemory(MemoryCandidate candidate,
+                                        MemoryCandidate incumbent,
+                                        double targetViolation) {
+        boolean candidateHitsTarget = candidate.violation + 1e-9 >= targetViolation;
+        boolean incumbentHitsTarget = incumbent.violation + 1e-9 >= targetViolation;
+        if (candidateHitsTarget != incumbentHitsTarget) {
+            return candidateHitsTarget;
+        }
+        if (candidateHitsTarget) {
+            if (candidate.memory.length != incumbent.memory.length) {
+                return candidate.memory.length < incumbent.memory.length;
+            }
+            return candidate.violation > incumbent.violation + 1e-9;
+        }
+        if (candidate.violation > incumbent.violation + 1e-9) {
+            return true;
+        }
+        if (Math.abs(candidate.violation - incumbent.violation) <= 1e-9) {
+            return candidate.memory.length < incumbent.memory.length;
+        }
+        return false;
+    }
+
+    private static List<int[]> buildSeedMemories(int n,
+                                                 int[] chosen,
+                                                 MemorySearchContext context,
+                                                 SolverConfig config) {
+        List<int[]> seeds = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        addSeed(seeds, seen, chosen);
+        int prefixLimit = Math.min(context.rankedExtras.length,
+                Math.max(0, config.subsetRowMemorySeedPrefixes));
+        for (int len = 1; len <= prefixLimit; len++) {
+            addSeed(seeds, seen, mergeSupportWithExtras(chosen, context.rankedExtras, len));
+        }
+        int pairLimit = Math.min(context.rankedExtras.length,
+                Math.min(4, Math.max(0, config.subsetRowMemoryCandidatePool)));
+        for (int i = 0; i < pairLimit; i++) {
+            addSeed(seeds, seen, mergeSupportWithExplicitExtras(chosen,
+                    context.rankedExtras[i]));
+            for (int j = i + 1; j < pairLimit; j++) {
+                addSeed(seeds, seen, mergeSupportWithExplicitExtras(chosen,
+                        context.rankedExtras[i], context.rankedExtras[j]));
+            }
+        }
+        addSeed(seeds, seen, allCustomers(n));
+        return seeds;
+    }
+
+    private static void addSeed(List<int[]> seeds, Set<Long> seen, int[] memory) {
+        long mask = customerMask(memory);
+        if (seen.add(mask)) {
+            seeds.add(memory);
+        }
+    }
+
+    private static MemorySearchContext buildMemorySearchContext(int n,
+                                                                List<MasterProblem.SolutionValue> values,
+                                                                int[] chosen) {
+        boolean[] inCore = new boolean[n + 1];
+        for (int customer : chosen) {
+            inCore[customer] = true;
+        }
+        double[] scores = new double[n + 1];
+        for (MasterProblem.SolutionValue sv : values) {
+            RouteColumn route = sv.route;
+            double value = sv.value;
+            int supportHits = 0;
+            for (int customer : chosen) {
+                if (route.covers(customer)) {
+                    supportHits++;
+                }
+            }
+            if (supportHits == 0) {
+                continue;
+            }
+            double base = value * supportHits;
+            for (int customer = route.covered.nextSetBit(1);
+                 customer >= 0;
+                 customer = route.covered.nextSetBit(customer + 1)) {
+                if (!inCore[customer]) {
+                    scores[customer] += base;
+                }
+            }
+            int firstSupportPos = Integer.MAX_VALUE;
+            int lastSupportPos = -1;
+            for (int idx = 1; idx < route.truckStops.size() - 1; idx++) {
+                int customer = route.truckStops.get(idx);
+                if (customer > 0 && inCore[customer]) {
+                    firstSupportPos = Math.min(firstSupportPos, idx);
+                    lastSupportPos = idx;
+                }
+            }
+            if (lastSupportPos > firstSupportPos) {
+                for (int idx = firstSupportPos; idx <= lastSupportPos; idx++) {
+                    int customer = route.truckStops.get(idx);
+                    if (customer > 0 && !inCore[customer]) {
+                        scores[customer] += 0.5 * value;
+                    }
+                }
+            }
+            for (DroneSchedule schedule : route.schedules) {
+                if (schedule.isEmpty()) {
+                    continue;
+                }
+                boolean supportRelated = schedule.launch > 0 && inCore[schedule.launch];
+                if (!supportRelated) {
+                    for (int customer : schedule.customers) {
+                        if (inCore[customer]) {
+                            supportRelated = true;
+                            break;
+                        }
+                    }
+                }
+                if (!supportRelated) {
+                    continue;
+                }
+                if (schedule.launch > 0 && !inCore[schedule.launch]) {
+                    scores[schedule.launch] += 0.5 * base;
+                }
+                for (int customer : schedule.customers) {
+                    if (!inCore[customer]) {
+                        scores[customer] += 0.5 * base;
+                    }
+                }
+            }
+        }
+        List<Integer> ranked = new ArrayList<>();
+        for (int customer = 1; customer <= n; customer++) {
+            if (!inCore[customer] && scores[customer] > 1e-9) {
+                ranked.add(customer);
+            }
+        }
+        ranked.sort((a, b) -> {
+            int cmp = Double.compare(scores[b], scores[a]);
+            return cmp != 0 ? cmp : Integer.compare(a, b);
+        });
+        int[] rankedExtras = new int[ranked.size()];
+        for (int i = 0; i < ranked.size(); i++) {
+            rankedExtras[i] = ranked.get(i);
+        }
+        return new MemorySearchContext(inCore, rankedExtras);
+    }
+
+    private static int[] mergeSupportWithExtras(int[] chosen, int[] rankedExtras, int extraCount) {
+        int[] memory = Arrays.copyOf(chosen, chosen.length + extraCount);
+        for (int i = 0; i < extraCount; i++) {
+            memory[chosen.length + i] = rankedExtras[i];
+        }
+        Arrays.sort(memory);
+        return dedupeSorted(memory);
+    }
+
+    private static int[] mergeSupportWithExplicitExtras(int[] chosen, int... extras) {
+        int[] memory = Arrays.copyOf(chosen, chosen.length + extras.length);
+        for (int i = 0; i < extras.length; i++) {
+            memory[chosen.length + i] = extras[i];
+        }
+        Arrays.sort(memory);
+        return dedupeSorted(memory);
+    }
+
+    private static int[] dedupeSorted(int[] values) {
+        if (values.length <= 1) {
+            return values;
+        }
+        int write = 1;
+        for (int read = 1; read < values.length; read++) {
+            if (values[read] != values[write - 1]) {
+                values[write++] = values[read];
+            }
+        }
+        return Arrays.copyOf(values, write);
+    }
+
+    private static int[] removeAt(List<Integer> values, int idx) {
+        int[] out = new int[values.size() - 1];
+        int p = 0;
+        for (int i = 0; i < values.size(); i++) {
+            if (i != idx) {
+                out[p++] = values.get(i);
+            }
+        }
+        return out;
+    }
+
+    private static int[] toSortedArray(List<Integer> values) {
+        int[] out = new int[values.size()];
+        for (int i = 0; i < values.size(); i++) {
+            out[i] = values.get(i);
+        }
+        Arrays.sort(out);
+        return dedupeSorted(out);
+    }
+
+    private static long customerMask(int[] customers) {
+        long mask = 0L;
+        for (int customer : customers) {
+            mask |= 1L << (customer - 1);
+        }
+        return mask;
+    }
+
+    private static int[] allCustomers(int n) {
+        int[] out = new int[n];
+        for (int i = 0; i < n; i++) {
+            out[i] = i + 1;
+        }
+        return out;
+    }
+
+    private static final class ScoredCut {
+        final SubsetRowCut cut;
+        final double violation;
+
+        ScoredCut(SubsetRowCut cut, double violation) {
+            this.cut = cut;
+            this.violation = violation;
+        }
+    }
+
+    private static final class MemoryCandidate {
+        final int[] memory;
+        final double violation;
+
+        MemoryCandidate(int[] memory, double violation) {
+            this.memory = memory;
+            this.violation = violation;
+        }
+    }
+
+    private static final class MemorySearchContext {
+        final boolean[] inCore;
+        final int[] rankedExtras;
+
+        MemorySearchContext(boolean[] inCore, int[] rankedExtras) {
+            this.inCore = inCore;
+            this.rankedExtras = rankedExtras;
+        }
+    }
+}

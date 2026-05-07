@@ -1,0 +1,946 @@
+package evrpd;
+
+import java.util.ArrayList;
+import java.util.BitSet;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.PriorityQueue;
+import java.util.Set;
+
+final class PricingSolver {
+    private final InstanceData data;
+    private final DroneScheduleEnumerator schedules;
+    private final SolverConfig config;
+
+    PricingSolver(InstanceData data, DroneScheduleEnumerator schedules, SolverConfig config) {
+        if (data.n > 63) {
+            throw new IllegalArgumentException("Bit-mask pricing supports at most 63 customers; n=" + data.n);
+        }
+        this.data = data;
+        this.schedules = schedules;
+        this.config = config;
+    }
+
+    PricingResult price(DualValues duals, MasterProblem master, Set<String> existingSignatures,
+                        Set<String> forbiddenTruckArcs, Set<String> forbiddenDroneDispatches,
+                        Set<String> requiredTruckArcs, Set<String> requiredDroneDispatches) {
+        return price(duals, master, existingSignatures, forbiddenTruckArcs, forbiddenDroneDispatches,
+                requiredTruckArcs, requiredDroneDispatches, false);
+    }
+
+    PricingResult price(DualValues duals, MasterProblem master, Set<String> existingSignatures,
+                        Set<String> forbiddenTruckArcs, Set<String> forbiddenDroneDispatches,
+                        Set<String> requiredTruckArcs, Set<String> requiredDroneDispatches,
+                        boolean proofMode) {
+        long start = System.currentTimeMillis();
+        PricingStats stats = new PricingStats();
+        stats.proofMode = proofMode;
+        int maxD = config.effectiveMaxDrones(data);
+        int baseCandidateLimit = config.exactMode ? Integer.MAX_VALUE
+                : Math.max(config.columnsPerPricing,
+                        config.columnsPerPricing * Math.max(1, config.pricingPoolMultiplier));
+        int candidateLimit = baseCandidateLimit;
+        if (!config.exactMode) {
+            boolean useEnumerationPool = (proofMode && config.useProofInspectionPool) || config.useInspectionPool;
+            if (useEnumerationPool) {
+                candidateLimit = Math.max(candidateLimit, config.inspectionPoolLimit);
+            }
+        }
+        CandidatePool candidatePool = new CandidatePool(candidateLimit);
+        ForbiddenContext forbidden = new ForbiddenContext(data.n, forbiddenTruckArcs, forbiddenDroneDispatches);
+        RequiredContext required = new RequiredContext(requiredTruckArcs, requiredDroneDispatches);
+        Set<String> generatedSignatures = new HashSet<>();
+
+        boolean interrupted = false;
+        for (int d = 0; d <= maxD; d++) {
+            if (elapsed(start) > config.pricingTimeLimitSeconds) {
+                stats.timeInterrupted = true;
+                interrupted = true;
+                break;
+            }
+            boolean done = priceForDroneCount(d, duals, master, existingSignatures, start,
+                    candidatePool, forbidden, required, generatedSignatures, stats);
+            if (!done) {
+                interrupted = true;
+                break;
+            }
+        }
+
+        List<RouteColumn> pool = candidatePool.toSortedRoutes();
+        stats.candidateRoutes = pool.size();
+        stats.neighborhoodTruncated = schedules.hasNeighborhoodTruncation();
+        stats.provenNoNegative = pool.isEmpty()
+                && !interrupted
+                && !stats.timeInterrupted
+                && !stats.labelLimitHit
+                && !stats.scheduleLimitHit
+                && !stats.bucketTrimmed()
+                && !stats.neighborhoodTruncated;
+        List<RouteColumn> selected;
+        if (pool.size() > config.columnsPerPricing) {
+            selected = new ArrayList<>(pool.subList(0, config.columnsPerPricing));
+        } else {
+            selected = new ArrayList<>(pool);
+        }
+        stats.selectedRoutes = selected.size();
+        return new PricingResult(selected, interrupted || stats.timeInterrupted, pool, stats);
+    }
+
+    private boolean priceForDroneCount(int d, DualValues duals, MasterProblem master,
+                                       Set<String> existingSignatures,
+                                       long pricingStart,
+                                       CandidatePool candidatePool,
+                                       ForbiddenContext forbidden,
+                                       RequiredContext required,
+                                       Set<String> generatedSignatures,
+                                       PricingStats stats) {
+        PriorityQueue<Label> queue = new PriorityQueue<>(Comparator.comparingDouble(l -> l.reducedCostSoFar));
+        int bucketCount = Math.max(1, config.pricingTimeBuckets);
+        double bucketWidth = pricingTimeBucketWidth(bucketCount);
+        @SuppressWarnings("unchecked")
+        List<Label>[][] buckets = new List[data.n + 1][bucketCount];
+
+        PricingContext context = new PricingContext(data, master, duals, d);
+        Label root = Label.root(context);
+        queue.add(root);
+        bucketList(buckets, 0, 0).add(root);
+
+        int processed = 0;
+        while (!queue.isEmpty() && processed < config.labelLimitPerPricing) {
+            if (elapsed(pricingStart) > config.pricingTimeLimitSeconds) {
+                stats.timeInterrupted = true;
+                return false;
+            }
+            Label label = queue.poll();
+            if (!label.active) {
+                stats.inactiveLabelsSkipped++;
+                continue;
+            }
+            processed++;
+            stats.labelsProcessed++;
+            if (!stats.proofMode && shouldStopOnSaturatedPool(candidatePool, pricingStart, stats)) {
+                stats.candidatePoolSaturatedStop = true;
+                return false;
+            }
+
+            if (label.current != 0) {
+                double rcComplete = label.reducedCostSoFar + data.truckTime[label.current][0]
+                        + context.truckArcTerm(label.current, 0)
+                        - duals.vehicle - d * duals.drone + context.branchConstantTerm();
+                if (rcComplete < -1e-6) {
+                    RouteColumn route = label.toRoute(data, d, label.time + data.truckTime[label.current][0]);
+                    rcComplete = master.reducedCost(route, duals);
+                    if (rcComplete < -1e-6) {
+                        RouteColumn refined = RouteRefiner.refine(data, route);
+                        double refinedRc = master.reducedCost(refined, duals);
+                        if (refinedRc < rcComplete + 1e-7) {
+                            route = refined;
+                            rcComplete = refinedRc;
+                        }
+                        addCandidate(route, rcComplete, existingSignatures, generatedSignatures,
+                                forbidden, required, candidatePool, stats);
+                    }
+                }
+            }
+
+            for (int next : context.successors(label.current)) {
+                long nextBit = customerBit(next);
+                if ((label.coveredMask & nextBit) != 0L) {
+                    continue;
+                }
+                if (forbidden.truck(label.current, next)) {
+                    continue;
+                }
+                double arrival = label.time + data.truckTime[label.current][next];
+                if (arrival > data.deadline[next] + 1e-7) {
+                    continue;
+                }
+                tryExtend(label, next, arrival, DroneSchedule.EMPTY, d, queue, buckets,
+                        bucketCount, bucketWidth, context, forbidden, stats);
+                if (d > 0) {
+                    int considered = 0;
+                    List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStart(next, d);
+                    int feasibleByStart = latestStartPrefix(launchSchedules, arrival);
+                    for (int si = 0; si < feasibleByStart; si++) {
+                        DroneSchedule schedule = launchSchedules.get(si);
+                        if ((label.coveredMask & schedule.customerMask) != 0L
+                                || (schedule.customerMask & nextBit) != 0L
+                                || forbidden.droneConflict(next, schedule.customerMask)) {
+                            continue;
+                        }
+                        if (config.maxSchedulesPerExtension >= 0
+                                && considered++ >= config.maxSchedulesPerExtension) {
+                            stats.scheduleLimitHit = true;
+                            break;
+                        }
+                        tryExtend(label, next, arrival, schedule, d, queue, buckets,
+                                bucketCount, bucketWidth, context, forbidden, stats);
+                    }
+                }
+            }
+        }
+        if (!queue.isEmpty()) {
+            stats.labelLimitHit = true;
+            return false;
+        }
+        return true;
+    }
+
+    private void addCandidate(RouteColumn route, double reducedCost,
+                              Set<String> existingSignatures,
+                              Set<String> generatedSignatures,
+                              ForbiddenContext forbidden,
+                              RequiredContext required,
+                              CandidatePool candidatePool,
+                              PricingStats stats) {
+        stats.negativeRoutesSeen++;
+        if (!respectsForbidden(route, forbidden) || !satisfiesRequired(route, required)) {
+            return;
+        }
+        if (existingSignatures.contains(route.signature) || !generatedSignatures.add(route.signature)) {
+            stats.duplicateRoutesSkipped++;
+            return;
+        }
+        if (candidatePool.add(route, reducedCost)) {
+            stats.poolInsertions++;
+        } else {
+            stats.poolRejections++;
+        }
+    }
+
+    private static int latestStartPrefix(List<DroneSchedule> schedules, double arrival) {
+        int lo = 0;
+        int hi = schedules.size();
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (schedules.get(mid).latestStart + 1e-7 >= arrival) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo;
+    }
+
+    private void tryExtend(Label label, int next, double arrival, DroneSchedule schedule, int d,
+                           PriorityQueue<Label> queue,
+                           List<Label>[][] buckets,
+                           int bucketCount,
+                           double bucketWidth,
+                           PricingContext context,
+                           ForbiddenContext forbidden,
+                           PricingStats stats) {
+        if (!schedule.isEmpty() && forbidden.droneConflict(next, schedule.customerMask)) {
+            return;
+        }
+        double load = label.load + data.demand[next] + schedule.demand;
+        if (label.depth == 0) {
+            load += d * data.droneEquipmentWeight;
+        }
+        if (load > data.truckCapacity + 1e-7 || arrival > data.deadline[next] + 1e-7
+                || arrival > schedule.latestStart + 1e-7) {
+            return;
+        }
+        double dwell = Math.max(data.truckService[next], schedule.makespan);
+        double time = arrival + dwell;
+        if (time + data.truckTime[next][0] > data.deadline[0] + 1e-7) {
+            return;
+        }
+        long coveredMask = label.coveredMask | customerBit(next);
+        long scheduleMask = schedule.customerMask;
+        long addedMask = customerBit(next) | scheduleMask;
+        int[] nextResidues = label.subsetRowResidues == null ? null : new int[label.subsetRowResidues.length];
+        double rc = label.reducedCostSoFar + data.truckTime[label.current][next] + dwell
+                - context.customerDual(next)
+                + context.truckArcTerm(label.current, next) + context.scheduleTerm(schedule)
+                + context.subsetRowTerm(label.coveredMask, addedMask, label, next, schedule, nextResidues);
+        if ((coveredMask & scheduleMask) != 0L) {
+            return;
+        }
+        coveredMask |= scheduleMask;
+        Label nextLabel = new Label(next, coveredMask, label, schedule, time, load, rc, nextResidues);
+        if (isDominated(buckets, nextLabel, bucketCount, bucketWidth)) {
+            stats.labelsDominatedOnInsert++;
+            return;
+        }
+        removeDominated(buckets, nextLabel, bucketCount, bucketWidth, stats);
+        int bucketIdx = timeBucketIndex(nextLabel.time, bucketWidth, bucketCount);
+        List<Label> bucket = bucketList(buckets, next, bucketIdx);
+        bucket.add(nextLabel);
+        trimBucket(bucket, nextLabel, stats);
+        if (nextLabel.active) {
+            queue.add(nextLabel);
+        }
+    }
+
+    private boolean isDominated(List<Label>[][] buckets, Label candidate,
+                                int bucketCount, double bucketWidth) {
+        int current = candidate.current;
+        int limit = timeBucketIndex(candidate.time, bucketWidth, bucketCount);
+        for (int b = 0; b <= limit; b++) {
+            List<Label> bucket = buckets[current][b];
+            if (bucket == null) {
+                continue;
+            }
+            for (Label old : bucket) {
+                if (old.active && dominates(old, candidate)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private void removeDominated(List<Label>[][] buckets, Label candidate,
+                                 int bucketCount, double bucketWidth,
+                                 PricingStats stats) {
+        int current = candidate.current;
+        int start = timeBucketIndex(candidate.time, bucketWidth, bucketCount);
+        for (int b = start; b < bucketCount; b++) {
+            List<Label> bucket = buckets[current][b];
+            if (bucket == null || bucket.isEmpty()) {
+                continue;
+            }
+            int write = 0;
+            int size = bucket.size();
+            for (int read = 0; read < size; read++) {
+                Label old = bucket.get(read);
+                if (old.active && dominates(candidate, old)) {
+                    old.active = false;
+                    stats.labelsRemovedByDominance++;
+                } else {
+                    bucket.set(write++, old);
+                }
+            }
+            for (int i = size - 1; i >= write; i--) {
+                bucket.remove(i);
+            }
+        }
+    }
+
+    private void trimBucket(List<Label> bucket, Label candidate, PricingStats stats) {
+        if (config.maxLabelsPerBucket <= 0 || bucket.size() <= config.maxLabelsPerBucket) {
+            return;
+        }
+        bucket.sort(Comparator.comparingDouble(l -> l.reducedCostSoFar + 0.001 * l.time));
+        while (bucket.size() > config.maxLabelsPerBucket) {
+            Label removed = bucket.remove(bucket.size() - 1);
+            removed.active = false;
+            stats.bucketTrimEvents++;
+        }
+        if (!candidate.active) {
+            stats.labelsTrimmedBeforeQueue++;
+        }
+    }
+
+    private boolean dominates(Label a, Label b) {
+        if ((a.coveredMask & ~b.coveredMask) != 0L) {
+            return false;
+        }
+        if (!dominatesSubsetRowState(a, b)) {
+            return false;
+        }
+        return a.time <= b.time + 1e-9 && a.load <= b.load + 1e-9
+                && a.reducedCostSoFar <= b.reducedCostSoFar + 1e-9;
+    }
+
+    private static boolean dominatesSubsetRowState(Label a, Label b) {
+        if (a.subsetRowResidues == null || b.subsetRowResidues == null) {
+            return a.subsetRowResidues == b.subsetRowResidues;
+        }
+        if (a.subsetRowResidueScore > b.subsetRowResidueScore) {
+            return false;
+        }
+        if (a.subsetRowResidues.length != b.subsetRowResidues.length) {
+            return false;
+        }
+        for (int i = 0; i < a.subsetRowResidues.length; i++) {
+            if (a.subsetRowResidues[i] > b.subsetRowResidues[i]) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static int residueScore(int[] residues) {
+        if (residues == null) {
+            return 0;
+        }
+        int sum = 0;
+        for (int residue : residues) {
+            sum += residue;
+        }
+        return sum;
+    }
+
+    private List<Label> bucketList(List<Label>[][] buckets, int node, int bucketIdx) {
+        List<Label> bucket = buckets[node][bucketIdx];
+        if (bucket == null) {
+            bucket = new ArrayList<>();
+            buckets[node][bucketIdx] = bucket;
+        }
+        return bucket;
+    }
+
+    private double pricingTimeBucketWidth(int bucketCount) {
+        double horizon = 0.0;
+        for (int i = 1; i <= data.n; i++) {
+            horizon = Math.max(horizon, data.deadline[i] + data.truckService[i] + data.truckTime[i][0]);
+        }
+        return Math.max(1.0, horizon / Math.max(1, bucketCount));
+    }
+
+    private static int timeBucketIndex(double time, double bucketWidth, int bucketCount) {
+        if (time <= 0.0) {
+            return 0;
+        }
+        int idx = (int) Math.floor(time / bucketWidth);
+        if (idx < 0) {
+            return 0;
+        }
+        if (idx >= bucketCount) {
+            return bucketCount - 1;
+        }
+        return idx;
+    }
+
+    private static long customerBit(int customer) {
+        return 1L << (customer - 1);
+    }
+
+    private static BitSet bitSetFromMask(long mask, int n) {
+        BitSet covered = new BitSet(n + 1);
+        for (int c = 1; c <= n; c++) {
+            if ((mask & customerBit(c)) != 0L) {
+                covered.set(c);
+            }
+        }
+        return covered;
+    }
+
+    private static boolean respectsForbidden(RouteColumn route, ForbiddenContext forbidden) {
+        for (int i = 0; i < route.truckStops.size() - 1; i++) {
+            if (forbidden.truck(route.truckStops.get(i), route.truckStops.get(i + 1))) {
+                return false;
+            }
+        }
+        for (DroneSchedule schedule : route.schedules) {
+            if (!schedule.isEmpty() && forbidden.droneConflict(schedule.launch, schedule.customerMask)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean satisfiesRequired(RouteColumn route, RequiredContext required) {
+        for (Arc arc : required.truckArcs) {
+            if (route.truckArcCoeff(arc.a, arc.b) <= 0) {
+                return false;
+            }
+        }
+        for (Arc arc : required.droneDispatches) {
+            if (route.droneDispatchCoeff(arc.a, arc.b) <= 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    static String key(int a, int b) {
+        return a + "," + b;
+    }
+
+    private static double elapsed(long start) {
+        return (System.currentTimeMillis() - start) / 1000.0;
+    }
+
+    private boolean shouldStopOnSaturatedPool(CandidatePool candidatePool, long pricingStart,
+                                              PricingStats stats) {
+        if (config.exactMode || config.pricingTimeLimitSeconds <= 0.0) {
+            return false;
+        }
+        int defaultLimit = Math.max(config.columnsPerPricing,
+                config.columnsPerPricing * Math.max(1, config.pricingPoolMultiplier));
+        if (candidatePool.limit > defaultLimit) {
+            return false;
+        }
+        if (!candidatePool.isFull() || stats.negativeRoutesSeen < candidatePool.limit * 2) {
+            return false;
+        }
+        double minSeconds = Math.min(4.0, Math.max(0.75, 0.05 * config.pricingTimeLimitSeconds));
+        return stats.labelsProcessed >= 30_000 && elapsed(pricingStart) >= minSeconds;
+    }
+
+    static final class PricingResult {
+        final List<RouteColumn> columns;
+        final boolean interrupted;
+        final List<RouteColumn> pool;
+        final PricingStats stats;
+
+        PricingResult(List<RouteColumn> columns, boolean interrupted, List<RouteColumn> pool,
+                      PricingStats stats) {
+            this.columns = columns;
+            this.interrupted = interrupted;
+            this.pool = pool;
+            this.stats = stats;
+        }
+
+        boolean provesNoNegativeColumns() {
+            return columns.isEmpty() && stats.provenNoNegative;
+        }
+    }
+
+    static final class PricingStats {
+        int labelsProcessed;
+        int inactiveLabelsSkipped;
+        int labelsDominatedOnInsert;
+        int labelsRemovedByDominance;
+        int labelsTrimmedBeforeQueue;
+        int bucketTrimEvents;
+        int negativeRoutesSeen;
+        int duplicateRoutesSkipped;
+        int poolInsertions;
+        int poolRejections;
+        int candidateRoutes;
+        int selectedRoutes;
+        boolean interrupted;
+        boolean labelLimitHit;
+        boolean scheduleLimitHit;
+        boolean neighborhoodTruncated;
+        boolean provenNoNegative;
+        boolean stabilizedPricing;
+        boolean timeInterrupted;
+        boolean proofMode;
+        boolean candidatePoolSaturatedStop;
+        boolean mipProofPricing;
+        boolean alternatePricing;
+
+        boolean bucketTrimmed() {
+            return bucketTrimEvents > 0;
+        }
+
+        boolean completeImprovingRouteEnumeration() {
+            return !interrupted
+                    && !timeInterrupted
+                    && !labelLimitHit
+                    && !scheduleLimitHit
+                    && !bucketTrimmed()
+                    && !neighborhoodTruncated
+                    && !candidatePoolSaturatedStop;
+        }
+
+        void markStabilized() {
+            stabilizedPricing = true;
+            provenNoNegative = false;
+        }
+
+        String notProvenReasons() {
+            List<String> reasons = new ArrayList<>();
+            if (timeInterrupted) {
+                reasons.add("pricing time limit");
+            }
+            if (labelLimitHit) {
+                reasons.add("label limit");
+            }
+            if (scheduleLimitHit) {
+                reasons.add("schedule cap");
+            }
+            if (bucketTrimmed()) {
+                reasons.add("bucket trim");
+            }
+            if (neighborhoodTruncated) {
+                reasons.add("neighborhood truncation");
+            }
+            if (stabilizedPricing) {
+                reasons.add("stabilized pricing pass");
+            }
+            if (candidatePoolSaturatedStop) {
+                reasons.add("candidate pool saturated");
+            }
+            if (reasons.isEmpty() && !provenNoNegative) {
+                reasons.add("pricing did not prove absence of negative columns");
+            }
+            return String.join(", ", reasons);
+        }
+
+        String summary() {
+            return String.format(
+                    "labels=%d inactive=%d cand=%d selected=%d neg=%d dup=%d trim=%d schedCap=%s labelCap=%s neighCap=%s time=%s poolStop=%s proof=%s%s%s",
+                    labelsProcessed,
+                    inactiveLabelsSkipped,
+                    candidateRoutes,
+                    selectedRoutes,
+                    negativeRoutesSeen,
+                    duplicateRoutesSkipped,
+                    bucketTrimEvents,
+                    scheduleLimitHit,
+                    labelLimitHit,
+                    neighborhoodTruncated,
+                    timeInterrupted,
+                    candidatePoolSaturatedStop,
+                    provenNoNegative,
+                    proofMode ? " finalProof" : "",
+                    stabilizedPricing ? " stabilized" : "")
+                    + (mipProofPricing ? " mipProof" : "")
+                    + (alternatePricing ? " altSpr" : "");
+        }
+    }
+
+    private static final class CandidatePool {
+        final int limit;
+        private final PriorityQueue<CandidateRoute> heap;
+
+        CandidatePool(int limit) {
+            this.limit = Math.max(1, limit);
+            this.heap = new PriorityQueue<>((a, b) -> Double.compare(b.reducedCost, a.reducedCost));
+        }
+
+        boolean isFull() {
+            return heap.size() >= limit;
+        }
+
+        boolean add(RouteColumn route, double reducedCost) {
+            CandidateRoute candidate = new CandidateRoute(route, reducedCost);
+            if (heap.size() < limit) {
+                heap.add(candidate);
+                return true;
+            }
+            CandidateRoute worst = heap.peek();
+            if (worst != null && reducedCost < worst.reducedCost - 1e-9) {
+                heap.poll();
+                heap.add(candidate);
+                return true;
+            }
+            return false;
+        }
+
+        List<RouteColumn> toSortedRoutes() {
+            List<CandidateRoute> candidates = new ArrayList<>(heap);
+            candidates.sort(Comparator.comparingDouble(c -> c.reducedCost));
+            List<RouteColumn> out = new ArrayList<>(candidates.size());
+            for (CandidateRoute candidate : candidates) {
+                out.add(candidate.route);
+            }
+            return out;
+        }
+    }
+
+    private static final class CandidateRoute {
+        final RouteColumn route;
+        final double reducedCost;
+
+        CandidateRoute(RouteColumn route, double reducedCost) {
+            this.route = route;
+            this.reducedCost = reducedCost;
+        }
+    }
+
+    private static final class Label {
+        final int current;
+        final long coveredMask;
+        final Label parent;
+        final DroneSchedule schedule;
+        final int depth;
+        final int scheduleCount;
+        final double time;
+        final double load;
+        final double reducedCostSoFar;
+        final int[] subsetRowResidues;
+        final int subsetRowResidueScore;
+        boolean active = true;
+
+        Label(int current, long coveredMask, Label parent, DroneSchedule schedule,
+              double time, double load, double reducedCostSoFar, int[] subsetRowResidues) {
+            this.current = current;
+            this.coveredMask = coveredMask;
+            this.parent = parent;
+            this.schedule = schedule;
+            this.depth = parent == null ? 0 : parent.depth + 1;
+            this.scheduleCount = parent == null ? 0
+                    : parent.scheduleCount + (schedule.isEmpty() ? 0 : 1);
+            this.time = time;
+            this.load = load;
+            this.reducedCostSoFar = reducedCostSoFar;
+            this.subsetRowResidues = subsetRowResidues;
+            this.subsetRowResidueScore = residueScore(subsetRowResidues);
+        }
+
+        static Label root(PricingContext context) {
+            int[] residues = null;
+            if (!context.subsetRowCuts.isEmpty()) {
+                residues = new int[context.subsetRowCuts.size()];
+                for (int i = 0; i < residues.length; i++) {
+                    residues[i] = context.subsetRowCuts.get(i).initialResidue();
+                }
+            }
+            return new Label(0, 0L, null, DroneSchedule.EMPTY, 0.0, 0.0, 0.0, residues);
+        }
+
+        RouteColumn toRoute(InstanceData data, int d, double cost) {
+            List<Integer> stops = new ArrayList<>(depth + 2);
+            for (int i = 0; i < depth + 2; i++) {
+                stops.add(0);
+            }
+            Label cursor = this;
+            for (int i = depth; i >= 1; i--) {
+                stops.set(i, cursor.current);
+                cursor = cursor.parent;
+            }
+
+            List<DroneSchedule> schedules = new ArrayList<>(scheduleCount);
+            if (scheduleCount > 0) {
+                DroneSchedule[] ordered = new DroneSchedule[scheduleCount];
+                cursor = this;
+                int p = scheduleCount - 1;
+                while (cursor != null) {
+                    if (!cursor.schedule.isEmpty()) {
+                        ordered[p--] = cursor.schedule;
+                    }
+                    cursor = cursor.parent;
+                }
+                for (DroneSchedule schedule : ordered) {
+                    schedules.add(schedule);
+                }
+            }
+            return new RouteColumn(stops, schedules, d, cost, load, bitSetFromMask(coveredMask, data.n));
+        }
+    }
+
+    private static final class PricingContext {
+        private final List<AdaptedRoundedCapacityCut> cuts;
+        private final List<SubsetRowCut> subsetRowCuts;
+        private final double[] weightedCutDuals;
+        private final double[] subsetRowDuals;
+        private final double[][] truckArcTerm;
+        private final double[][] droneDispatchTerm;
+        private final double[] customerDuals;
+        private final int[][] sortedSuccessors;
+        private double branchConstantTerm;
+        private final Map<DroneSchedule, Double> scheduleCache = new HashMap<>();
+
+        PricingContext(InstanceData data, MasterProblem master, DualValues duals, int d) {
+            this.cuts = master.cuts();
+            this.subsetRowCuts = master.subsetRowCuts();
+            this.weightedCutDuals = new double[cuts.size()];
+            this.subsetRowDuals = duals.subsetRowDuals;
+            this.truckArcTerm = new double[data.n + 1][data.n + 1];
+            this.droneDispatchTerm = new double[data.n + 1][data.n + 1];
+            this.customerDuals = duals.customer;
+            this.sortedSuccessors = new int[data.n + 1][];
+
+            for (int c = 0; c < cuts.size(); c++) {
+                AdaptedRoundedCapacityCut cut = cuts.get(c);
+                double weightedDual = cut.multiplierForDroneCount(d) * duals.cutDuals[c];
+                weightedCutDuals[c] = weightedDual;
+                if (Math.abs(weightedDual) <= 1e-12) {
+                    continue;
+                }
+                for (int i = 0; i <= data.n; i++) {
+                    boolean inI = cut.containsByMask(i);
+                    for (int j = 0; j <= data.n; j++) {
+                        boolean inJ = cut.containsByMask(j);
+                        if (inI != inJ) {
+                            truckArcTerm[i][j] -= 0.5 * weightedDual;
+                        }
+                    }
+                }
+            }
+
+            List<BranchConstraint> branchConstraints = master.branchConstraints();
+            for (int b = 0; b < branchConstraints.size(); b++) {
+                BranchConstraint bc = branchConstraints.get(b);
+                double dual = duals.branchDuals[b];
+                if (Math.abs(dual) <= 1e-12) {
+                    continue;
+                }
+                if (bc.type == BranchConstraint.Type.TRUCK_ARC) {
+                    truckArcTerm[bc.a][bc.b] -= dual;
+                } else if (bc.type == BranchConstraint.Type.DRONE_DISPATCH) {
+                    droneDispatchTerm[bc.a][bc.b] -= dual;
+                } else if (bc.type == BranchConstraint.Type.VEHICLE_COUNT) {
+                    branchConstantTerm -= dual;
+                } else if (bc.type == BranchConstraint.Type.DRONE_COUNT) {
+                    branchConstantTerm -= d * dual;
+                } else if (bc.type == BranchConstraint.Type.DRONE_LEVEL_COUNT && bc.a == d) {
+                    branchConstantTerm -= dual;
+                }
+            }
+            for (int i = 0; i <= data.n; i++) {
+                Integer[] boxed = new Integer[data.truckSuccessors[i].length];
+                for (int p = 0; p < boxed.length; p++) {
+                    boxed[p] = data.truckSuccessors[i][p];
+                }
+                final int from = i;
+                java.util.Arrays.sort(boxed, Comparator.comparingDouble(j ->
+                        data.truckTime[from][j] + truckArcTerm[from][j] - customerDuals[j]));
+                sortedSuccessors[i] = new int[boxed.length];
+                for (int p = 0; p < boxed.length; p++) {
+                    sortedSuccessors[i][p] = boxed[p];
+                }
+            }
+        }
+
+        double truckArcTerm(int from, int to) {
+            return truckArcTerm[from][to];
+        }
+
+        int[] successors(int current) {
+            return sortedSuccessors[current];
+        }
+
+        double branchConstantTerm() {
+            return branchConstantTerm;
+        }
+
+        double customerDual(int customer) {
+            return customerDuals[customer];
+        }
+
+        double subsetRowTerm(long oldMask, long addedMask, Label label,
+                             int truckCustomer, DroneSchedule schedule,
+                             int[] nextResidues) {
+            if (subsetRowCuts.isEmpty()) {
+                return 0.0;
+            }
+            long newMask = oldMask | addedMask;
+            double term = 0.0;
+            for (int i = 0; i < subsetRowCuts.size(); i++) {
+                double dual = subsetRowDuals[i];
+                SubsetRowCut cut = subsetRowCuts.get(i);
+                if (Math.abs(dual) <= 1e-12) {
+                    if (nextResidues != null && label.subsetRowResidues != null) {
+                        nextResidues[i] = label.subsetRowResidues[i];
+                    }
+                    continue;
+                }
+                int delta;
+                if (cut.usesLimitedMemory() && label.subsetRowResidues != null && nextResidues != null) {
+                    int packed = cut.transition(label.subsetRowResidues[i], label.current, truckCustomer,
+                            schedule.dronePaths);
+                    delta = SubsetRowCut.unpackAlpha(packed);
+                    nextResidues[i] = SubsetRowCut.unpackResidue(packed);
+                } else {
+                    int oldCoeff = cut.coeff(oldMask);
+                    int newCoeff = cut.coeff(newMask);
+                    delta = newCoeff - oldCoeff;
+                    if (nextResidues != null && label.subsetRowResidues != null) {
+                        nextResidues[i] = label.subsetRowResidues[i];
+                    }
+                }
+                if (delta != 0) {
+                    term -= delta * dual;
+                }
+            }
+            return term;
+        }
+
+        double scheduleTerm(DroneSchedule schedule) {
+            if (schedule.isEmpty()) {
+                return 0.0;
+            }
+            long scheduleMask = schedule.customerMask;
+            Double cached = scheduleCache.get(schedule);
+            if (cached != null) {
+                return cached;
+            }
+            double term = 0.0;
+            long launchBit = customerBit(schedule.launch);
+            for (int c = 0; c < cuts.size(); c++) {
+                AdaptedRoundedCapacityCut cut = cuts.get(c);
+                if ((cut.customerMask & launchBit) != 0L || Math.abs(weightedCutDuals[c]) <= 1e-12) {
+                    continue;
+                }
+                if ((cut.customerMask & scheduleMask) != 0L) {
+                    term -= weightedCutDuals[c];
+                }
+            }
+            for (int customer : schedule.customers) {
+                term -= customerDuals[customer];
+                term += droneDispatchTerm[schedule.launch][customer];
+            }
+            scheduleCache.put(schedule, term);
+            return term;
+        }
+    }
+
+    private static final class ForbiddenContext {
+        private final boolean[][] truck;
+        private final boolean[][] drone;
+        private final long[] droneMaskByLaunch;
+        private final boolean hasTruck;
+        private final boolean hasDrone;
+
+        ForbiddenContext(int n, Set<String> forbiddenTruckArcs, Set<String> forbiddenDroneDispatches) {
+            this.truck = new boolean[n + 1][n + 1];
+            this.drone = new boolean[n + 1][n + 1];
+            this.droneMaskByLaunch = new long[n + 1];
+            this.hasTruck = forbiddenTruckArcs != null && !forbiddenTruckArcs.isEmpty();
+            this.hasDrone = forbiddenDroneDispatches != null && !forbiddenDroneDispatches.isEmpty();
+            if (hasTruck) {
+                for (String s : forbiddenTruckArcs) {
+                    int comma = s.indexOf(',');
+                    int a = Integer.parseInt(s.substring(0, comma));
+                    int b = Integer.parseInt(s.substring(comma + 1));
+                    truck[a][b] = true;
+                }
+            }
+            if (hasDrone) {
+                for (String s : forbiddenDroneDispatches) {
+                    int comma = s.indexOf(',');
+                    int a = Integer.parseInt(s.substring(0, comma));
+                    int b = Integer.parseInt(s.substring(comma + 1));
+                    drone[a][b] = true;
+                    if (b >= 1 && b <= 63) {
+                        droneMaskByLaunch[a] |= 1L << (b - 1);
+                    }
+                }
+            }
+        }
+
+        boolean truck(int a, int b) {
+            return hasTruck && truck[a][b];
+        }
+
+        boolean droneConflict(int launch, long customerMask) {
+            return hasDrone && (droneMaskByLaunch[launch] & customerMask) != 0L;
+        }
+    }
+
+    private static final class RequiredContext {
+        final Arc[] truckArcs;
+        final Arc[] droneDispatches;
+
+        RequiredContext(Set<String> requiredTruckArcs, Set<String> requiredDroneDispatches) {
+            this.truckArcs = parseArcs(requiredTruckArcs);
+            this.droneDispatches = parseArcs(requiredDroneDispatches);
+        }
+
+        private static Arc[] parseArcs(Set<String> keys) {
+            if (keys == null || keys.isEmpty()) {
+                return new Arc[0];
+            }
+            Arc[] arcs = new Arc[keys.size()];
+            int i = 0;
+            for (String s : keys) {
+                int comma = s.indexOf(',');
+                int a = Integer.parseInt(s.substring(0, comma));
+                int b = Integer.parseInt(s.substring(comma + 1));
+                arcs[i++] = new Arc(a, b);
+            }
+            return arcs;
+        }
+    }
+
+    private static final class Arc {
+        final int a;
+        final int b;
+
+        Arc(int a, int b) {
+            this.a = a;
+            this.b = b;
+        }
+    }
+}
