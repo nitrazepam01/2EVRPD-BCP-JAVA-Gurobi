@@ -961,7 +961,7 @@ final class PricingSolver {
                 label.depth + 1,
                 latestTime,
                 remainingLoad,
-                label.serviceCarry + dwell,
+                dwell,
                 label.customerDualCredit + context.customerDual(label.current),
                 label.futureReducedCost + dwell - context.customerDual(label.current) + context.scheduleTerm(schedule),
                 reachableBackwardTruckMask(label.current, coveredMask, latestTime, remainingLoad, d, context),
