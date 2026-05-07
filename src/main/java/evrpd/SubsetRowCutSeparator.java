@@ -231,6 +231,11 @@ final class SubsetRowCutSeparator {
                 best = candidate;
             }
         }
+        MemoryCandidate exact = exactSearchMemory(values, chosen, weights, denominator,
+                targetViolation, context, best, config);
+        if (exact != null && betterMemory(exact, best, targetViolation)) {
+            best = exact;
+        }
         return new SubsetRowCut(chosen, weights, denominator, true, best.memory);
     }
 
@@ -380,6 +385,84 @@ final class SubsetRowCutSeparator {
             return Math.max(tolerance + 1e-9, fullViolation - tolerance);
         }
         return Math.max(tolerance + 1e-9, fullViolation * config.subsetRowMemoryRetention);
+    }
+
+    private static MemoryCandidate exactSearchMemory(List<MasterProblem.SolutionValue> values,
+                                                     int[] chosen,
+                                                     int[] weights,
+                                                     int denominator,
+                                                     double targetViolation,
+                                                     MemorySearchContext context,
+                                                     MemoryCandidate incumbent,
+                                                     SolverConfig config) {
+        int[] universe = exactMemoryUniverse(chosen, context, incumbent, config);
+        if (universe.length == 0) {
+            return incumbent.violation + 1e-9 >= targetViolation ? incumbent : null;
+        }
+        if (universe.length > 10) {
+            return null;
+        }
+        MemoryCandidate best = null;
+        long totalMasks = 1L << universe.length;
+        for (long mask = 0L; mask < totalMasks; mask++) {
+            int[] memory = mergeSupportWithMaskedExtras(chosen, universe, mask);
+            MemoryCandidate candidate = evaluateMemory(values, chosen, weights, denominator, memory);
+            if (candidate.violation + 1e-9 < targetViolation) {
+                continue;
+            }
+            if (best == null || betterMemory(candidate, best, targetViolation)) {
+                best = candidate;
+            }
+        }
+        return best;
+    }
+
+    private static int[] exactMemoryUniverse(int[] chosen,
+                                             MemorySearchContext context,
+                                             MemoryCandidate incumbent,
+                                             SolverConfig config) {
+        int extraLimit = Math.min(context.rankedExtras.length,
+                Math.max(0, config.subsetRowMemoryCandidatePool));
+        boolean[] selected = new boolean[context.inCore.length];
+        int count = 0;
+        for (int i = 0; i < extraLimit; i++) {
+            int customer = context.rankedExtras[i];
+            if (!selected[customer]) {
+                selected[customer] = true;
+                count++;
+            }
+        }
+        if (incumbent != null) {
+            for (int customer : incumbent.memory) {
+                if (!context.inCore[customer] && !selected[customer]) {
+                    selected[customer] = true;
+                    count++;
+                }
+            }
+        }
+        int[] universe = new int[count];
+        int p = 0;
+        for (int customer = 1; customer < selected.length; customer++) {
+            if (selected[customer]) {
+                universe[p++] = customer;
+            }
+        }
+        return universe;
+    }
+
+    private static int[] mergeSupportWithMaskedExtras(int[] chosen,
+                                                      int[] extras,
+                                                      long mask) {
+        int extraCount = Long.bitCount(mask);
+        int[] memory = Arrays.copyOf(chosen, chosen.length + extraCount);
+        int p = chosen.length;
+        for (int i = 0; i < extras.length; i++) {
+            if ((mask & (1L << i)) != 0L) {
+                memory[p++] = extras[i];
+            }
+        }
+        Arrays.sort(memory);
+        return dedupeSorted(memory);
     }
 
     private static List<int[]> buildSeedMemories(int n,
