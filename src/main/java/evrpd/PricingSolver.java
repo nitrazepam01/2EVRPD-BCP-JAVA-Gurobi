@@ -371,6 +371,9 @@ final class PricingSolver {
         SplitLabel root = SplitLabel.root(context);
         queue.add(root);
         splitBucketList(buckets, 0, true, 0, 0).add(root);
+        double halfTime = data.deadline[0] > 0.0 && data.deadline[0] < 1e8
+                ? 0.5 * data.deadline[0]
+                : Double.POSITIVE_INFINITY;
         if (config.useSplitBidirectional && backwardQueue != null && backwardBuckets != null) {
             BackwardSplitLabel backwardRoot = BackwardSplitLabel.root(data, d);
             backwardQueue.add(backwardRoot);
@@ -422,6 +425,9 @@ final class PricingSolver {
             }
 
             if (label.atPrime) {
+                if (config.useSplitBidirectional && forwardCutoff(label) >= halfTime - 1e-9) {
+                    continue;
+                }
                 for (int next : context.successors(label.current)) {
                     long nextBit = customerBit(next);
                     if ((label.coveredMask & nextBit) != 0L) {
@@ -466,6 +472,9 @@ final class PricingSolver {
                 BackwardSplitLabel backward = backwardQueue.pollFirst();
                 if (backward != null && backward.active) {
                     stats.backwardLabelsProcessed++;
+                    if (backwardCutoff(backward) <= halfTime + 1e-9) {
+                        continue;
+                    }
                     extendBackwardSplit(backward, d, backwardQueue, backwardBuckets,
                             timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                             context, forbidden, backwardStateLabels);
@@ -477,6 +486,17 @@ final class PricingSolver {
             return false;
         }
         return true;
+    }
+
+    private double forwardCutoff(SplitLabel label) {
+        if (label.atPrime) {
+            return label.time;
+        }
+        return label.current == 0 ? 0.0 : Math.max(0.0, label.time - data.truckService[label.current]);
+    }
+
+    private double backwardCutoff(BackwardSplitLabel label) {
+        return label.latestTime;
     }
 
     private void tryDriveSplit(SplitLabel label, int next, double arrival, int d,
