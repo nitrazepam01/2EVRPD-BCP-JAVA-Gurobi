@@ -75,6 +75,8 @@ public final class Main {
                 c.maxInitialRoutes = Integer.parseInt(args[++i]);
             } else if ("--bucket".equals(a) && i + 1 < args.length) {
                 c.maxLabelsPerBucket = Integer.parseInt(args[++i]);
+            } else if ("--split-load-buckets".equals(a) && i + 1 < args.length) {
+                c.splitPricingLoadBuckets = Integer.parseInt(args[++i]);
             } else if ("--scheds".equals(a) && i + 1 < args.length) {
                 c.maxSchedulesPerExtension = Integer.parseInt(args[++i]);
             } else if ("--max-neighborhood".equals(a) && i + 1 < args.length) {
@@ -293,6 +295,7 @@ public final class Main {
         System.out.println("  --mip-proof-time SEC   time cap for MIP proof pricing, default 120");
         System.out.println("  --cols N               max columns added per pricing round");
         System.out.println("  --no-three-stage       disable staged pricing");
+        System.out.println("  --split-load-buckets N split-pricing load bucket count, default 16");
         System.out.println("  --inspection           enable enumerated route inspection pool");
         System.out.println("  --no-inspection        disable enumerated route inspection pool");
         System.out.println("  --inspection-pool N    max routes kept for inspection pricing, default 5000");
