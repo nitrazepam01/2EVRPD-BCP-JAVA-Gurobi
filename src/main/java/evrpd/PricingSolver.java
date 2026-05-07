@@ -376,6 +376,8 @@ final class PricingSolver {
 
         PricingContext context = new PricingContext(data, master, duals, d,
                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth);
+        ScheduleBucketProfile scheduleProfile = new ScheduleBucketProfile(d, timeBucketCount, timeBucketWidth,
+                loadBucketCount, loadBucketWidth);
         SplitLabel root = SplitLabel.root(context);
         queue.add(root);
         splitBucketList(buckets, 0, true, 0, 0).add(root);
@@ -455,10 +457,7 @@ final class PricingSolver {
                                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                                 context, forbidden, stats, forwardStateLabels);
                         if (d > 0) {
-                            List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStartUpTo(label.current, d);
-                            int feasibleByStart = latestStartPrefix(launchSchedules, label.time);
-                            for (int si = 0; si < feasibleByStart; si++) {
-                                DroneSchedule schedule = launchSchedules.get(si);
+                            for (DroneSchedule schedule : scheduleProfile.forwardSchedules(label.current, label.time, label.load)) {
                                 if ((label.coveredMask & schedule.customerMask) != 0L
                                         || forbidden.droneConflict(label.current, schedule.customerMask)) {
                                     continue;
@@ -485,7 +484,7 @@ final class PricingSolver {
                     if (backwardCutoff(backward) > halfTime + 1e-9) {
                         extendBackwardSplit(backward, d, backwardQueue, backwardBuckets,
                                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                                context, forbidden, backwardStateLabels);
+                                context, forbidden, backwardStateLabels, scheduleProfile);
                     }
                 }
             }
@@ -859,7 +858,8 @@ final class PricingSolver {
                                      int loadBucketCount, double loadBucketWidth,
                                      PricingContext context,
                                      ForbiddenContext forbidden,
-                                     List<BackwardSplitLabel>[][] backwardStateLabels) {
+                                     List<BackwardSplitLabel>[][] backwardStateLabels,
+                                     ScheduleBucketProfile scheduleProfile) {
         if (!label.atPrime) {
             for (int prev : context.predecessors(label.current, label.latestTime, label.remainingLoad)) {
                 if (prev == label.current) {
@@ -911,7 +911,7 @@ final class PricingSolver {
                     timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                     context, forbidden, backwardStateLabels);
             if (d > 0) {
-                for (DroneSchedule schedule : schedules.schedulesByLatestStartUpTo(label.current, d)) {
+                for (DroneSchedule schedule : scheduleProfile.backwardSchedules(label.current, label.latestTime, label.remainingLoad)) {
                     if ((label.coveredMask & schedule.customerMask) != 0L
                             || forbidden.droneConflict(label.current, schedule.customerMask)) {
                         continue;
@@ -1673,6 +1673,84 @@ final class PricingSolver {
         CandidateRoute(RouteColumn route, double reducedCost) {
             this.route = route;
             this.reducedCost = reducedCost;
+        }
+    }
+
+    private final class ScheduleBucketProfile {
+        private final List<DroneSchedule>[][][] forwardSchedules;
+        private final List<DroneSchedule>[][][] backwardSchedules;
+        private final int timeBucketCount;
+        private final int loadBucketCount;
+        private final double timeBucketWidth;
+        private final double loadBucketWidth;
+
+        @SuppressWarnings("unchecked")
+        ScheduleBucketProfile(int d, int timeBucketCount, double timeBucketWidth,
+                              int loadBucketCount, double loadBucketWidth) {
+            this.timeBucketCount = Math.max(1, timeBucketCount);
+            this.loadBucketCount = Math.max(1, loadBucketCount);
+            this.timeBucketWidth = Math.max(1.0, timeBucketWidth);
+            this.loadBucketWidth = Math.max(1.0, loadBucketWidth);
+            this.forwardSchedules = new List[data.n + 1][this.timeBucketCount][this.loadBucketCount];
+            this.backwardSchedules = new List[data.n + 1][this.timeBucketCount][this.loadBucketCount];
+            if (d <= 0) {
+                return;
+            }
+            for (int launch = 1; launch <= data.n; launch++) {
+                List<DroneSchedule> all = schedules.schedulesByLatestStartUpTo(launch, d);
+                if (all.isEmpty()) {
+                    continue;
+                }
+                for (int tb = 0; tb < this.timeBucketCount; tb++) {
+                    double arrivalLower = tb * this.timeBucketWidth;
+                    double latestUpper = Math.max(0.0, data.deadline[0] - tb * this.timeBucketWidth);
+                    for (int lb = 0; lb < this.loadBucketCount; lb++) {
+                        double loadLower = lb * this.loadBucketWidth;
+                        double remainingUpper = Math.max(0.0, data.truckCapacity - lb * this.loadBucketWidth);
+                        List<DroneSchedule> forward = new ArrayList<>();
+                        List<DroneSchedule> backward = new ArrayList<>();
+                        int feasibleByStart = latestStartPrefix(all, arrivalLower);
+                        for (int si = 0; si < feasibleByStart; si++) {
+                            DroneSchedule schedule = all.get(si);
+                            if (loadLower + schedule.demand <= data.truckCapacity + 1e-7) {
+                                forward.add(schedule);
+                            }
+                        }
+                        for (DroneSchedule schedule : all) {
+                            if (remainingUpper - schedule.demand < -1e-9) {
+                                continue;
+                            }
+                            double latestBeforePrev = backwardLatestTimeAfterService(launch, latestUpper, schedule);
+                            if (latestBeforePrev < data.truckTime[0][launch] - 1e-9) {
+                                continue;
+                            }
+                            backward.add(schedule);
+                        }
+                        forwardSchedules[launch][tb][lb] = forward;
+                        backwardSchedules[launch][tb][lb] = backward;
+                    }
+                }
+            }
+        }
+
+        List<DroneSchedule> forwardSchedules(int launch, double arrival, double load) {
+            if (launch <= 0 || launch > data.n) {
+                return List.of();
+            }
+            int tb = timeBucketIndex(arrival, timeBucketWidth, timeBucketCount);
+            int lb = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
+            List<DroneSchedule> out = forwardSchedules[launch][tb][lb];
+            return out == null ? List.of() : out;
+        }
+
+        List<DroneSchedule> backwardSchedules(int launch, double latestTime, double remainingLoad) {
+            if (launch <= 0 || launch > data.n) {
+                return List.of();
+            }
+            int tb = timeBucketIndex(Math.max(0.0, data.deadline[0] - latestTime), timeBucketWidth, timeBucketCount);
+            int lb = loadBucketIndex(Math.max(0.0, data.truckCapacity - remainingLoad), loadBucketWidth, loadBucketCount);
+            List<DroneSchedule> out = backwardSchedules[launch][tb][lb];
+            return out == null ? List.of() : out;
         }
     }
 
