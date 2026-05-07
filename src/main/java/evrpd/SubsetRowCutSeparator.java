@@ -106,7 +106,16 @@ final class SubsetRowCutSeparator {
                                           SolverConfig config) {
         double tolerance = config.subsetRowViolationTolerance;
         if ((chosen.length & 1) == 1) {
-            addIfViolated(values, existing, candidates, new SubsetRowCut(chosen), tolerance);
+            if (config.useLimitedMemoryRankOne) {
+                int[] unitWeights = new int[chosen.length];
+                Arrays.fill(unitWeights, 1);
+                SubsetRowCut cut = selectLimitedMemoryCut(data, values, chosen, unitWeights, 2, tolerance, config);
+                if (cut != null) {
+                    addIfViolated(values, existing, candidates, cut, tolerance);
+                }
+            } else {
+                addIfViolated(values, existing, candidates, new SubsetRowCut(chosen), tolerance);
+            }
         }
         if (chosen.length > 5) {
             return;
