@@ -1191,6 +1191,9 @@ final class PricingSolver {
         if (a.latestTime + 1e-9 < b.latestTime) {
             return false;
         }
+        if (a.serviceCarry > b.serviceCarry + 1e-9) {
+            return false;
+        }
         if ((a.reachableTruckMask & b.reachableTruckMask) != b.reachableTruckMask) {
             return false;
         }
