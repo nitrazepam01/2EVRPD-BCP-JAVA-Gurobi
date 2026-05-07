@@ -1,6 +1,7 @@
 package evrpd;
 
 import java.util.ArrayList;
+import java.util.ArrayDeque;
 import java.util.BitSet;
 import java.util.Collections;
 import java.util.Comparator;
@@ -43,6 +44,7 @@ final class PricingSolver {
         long start = System.currentTimeMillis();
         PricingStats stats = new PricingStats();
         stats.proofMode = proofMode;
+        stats.splitBidirectional = config.useSplitBidirectional;
         int maxD = config.effectiveMaxDrones(data);
         int baseCandidateLimit = config.exactMode ? Integer.MAX_VALUE
                 : Math.max(config.columnsPerPricing,
@@ -355,11 +357,31 @@ final class PricingSolver {
         double loadBucketWidth = pricingLoadBucketWidth(loadBucketCount);
         @SuppressWarnings("unchecked")
         List<SplitLabel>[][][][] buckets = new List[data.n + 1][2][timeBucketCount][loadBucketCount];
+        @SuppressWarnings("unchecked")
+        List<BackwardSplitLabel>[][][][] backwardBuckets = config.useSplitBidirectional
+                ? new List[data.n + 1][2][timeBucketCount][loadBucketCount]
+                : null;
+        @SuppressWarnings("unchecked")
+        List<BackwardSplitLabel>[][] backwardStateLabels = config.useSplitBidirectional
+                ? new List[data.n + 1][2]
+                : null;
+        ArrayDeque<BackwardSplitLabel> backwardQueue = config.useSplitBidirectional ? new ArrayDeque<>() : null;
 
         PricingContext context = new PricingContext(data, master, duals, d);
         SplitLabel root = SplitLabel.root(context);
         queue.add(root);
         splitBucketList(buckets, 0, true, 0, 0).add(root);
+        if (config.useSplitBidirectional && backwardQueue != null && backwardBuckets != null) {
+            BackwardSplitLabel backwardRoot = BackwardSplitLabel.root(data, d);
+            backwardQueue.add(backwardRoot);
+            int timeBucketIdx = timeBucketIndex(Math.max(0.0, data.deadline[0] - backwardRoot.latestTime),
+                    timeBucketWidth, timeBucketCount);
+            int loadBucketIdx = loadBucketIndex(Math.max(0.0, data.truckCapacity - backwardRoot.remainingLoad),
+                    loadBucketWidth, loadBucketCount);
+            backwardSplitBucketList(backwardBuckets, 0, false, timeBucketIdx, loadBucketIdx).add(backwardRoot);
+            initBackwardStateLabels(backwardStateLabels);
+            backwardStateLabels[0][0].add(backwardRoot);
+        }
 
         int processed = 0;
         while (!queue.isEmpty() && processed < config.labelLimitPerPricing) {
@@ -376,6 +398,10 @@ final class PricingSolver {
             stats.labelsProcessed++;
 
             if (label.atPrime && label.current != 0) {
+                if (config.useSplitBidirectional && backwardStateLabels != null) {
+                    tryJoinSplit(label, d, duals, master, existingSignatures, generatedSignatures,
+                            forbidden, required, candidatePool, stats, backwardStateLabels[label.current][1]);
+                }
                 double rcComplete = label.reducedCostSoFar + data.truckTime[label.current][0]
                         + context.truckArcTerm(label.current, 0)
                         - duals.vehicle - d * duals.drone + context.branchConstantTerm();
@@ -429,6 +455,20 @@ final class PricingSolver {
                                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                                 context, forbidden, stats);
                     }
+                }
+            }
+
+            if (config.useSplitBidirectional && backwardQueue != null && !backwardQueue.isEmpty()) {
+                if (elapsed(pricingStart) > config.pricingTimeLimitSeconds) {
+                    stats.timeInterrupted = true;
+                    return false;
+                }
+                BackwardSplitLabel backward = backwardQueue.pollFirst();
+                if (backward != null && backward.active) {
+                    stats.backwardLabelsProcessed++;
+                    extendBackwardSplit(backward, d, backwardQueue, backwardBuckets,
+                            timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                            context, forbidden, backwardStateLabels);
                 }
             }
         }
@@ -743,6 +783,261 @@ final class PricingSolver {
         return mask;
     }
 
+    private long reachableBackwardDroneMask(int launch, long coveredMask, double latestTime, double remainingLoad,
+                                            int d) {
+        if (launch <= 0 || d <= 0) {
+            return 0L;
+        }
+        long mask = 0L;
+        for (DroneSchedule schedule : schedules.schedulesByLatestStartUpTo(launch, d)) {
+            if ((coveredMask & schedule.customerMask) != 0L) {
+                continue;
+            }
+            if (remainingLoad - schedule.demand < -1e-9) {
+                continue;
+            }
+            if (latestTime < 0.0) {
+                continue;
+            }
+            mask |= schedule.customerMask;
+        }
+        return mask;
+    }
+
+    private void extendBackwardSplit(BackwardSplitLabel label, int d,
+                                     ArrayDeque<BackwardSplitLabel> queue,
+                                     List<BackwardSplitLabel>[][][][] buckets,
+                                     int timeBucketCount, double timeBucketWidth,
+                                     int loadBucketCount, double loadBucketWidth,
+                                     PricingContext context,
+                                     ForbiddenContext forbidden,
+                                     List<BackwardSplitLabel>[][] backwardStateLabels) {
+        if (!label.atPrime) {
+            for (int prev : context.predecessors(label.current)) {
+                if (prev == label.current) {
+                    continue;
+                }
+                long bit = prev == 0 ? 0L : customerBit(prev);
+                if (bit != 0L && (label.coveredMask & bit) != 0L) {
+                    continue;
+                }
+                if (forbidden.truck(prev, label.current)) {
+                    continue;
+                }
+                double demandPrev = prev == 0 ? 0.0 : data.demand[prev];
+                double remainingLoad = label.remainingLoad - demandPrev;
+                if (remainingLoad < -1e-9) {
+                    continue;
+                }
+                double latestTime = label.latestTime - data.truckTime[prev][label.current];
+                if (prev == 0) {
+                    if (latestTime < -1e-9) {
+                        continue;
+                    }
+                } else {
+                    latestTime = Math.min(latestTime, data.deadline[prev]);
+                    if (latestTime < data.truckTime[0][prev] - 1e-9) {
+                        continue;
+                    }
+                }
+                BackwardSplitLabel next = new BackwardSplitLabel(
+                        prev,
+                        true,
+                        label.coveredMask,
+                        label,
+                        DroneSchedule.EMPTY,
+                        label.depth + 1,
+                        latestTime,
+                        remainingLoad,
+                        label.futureReducedCost + data.truckTime[prev][label.current] + context.truckArcTerm(prev, label.current),
+                        0L,
+                        reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d)
+                );
+                insertBackwardSplit(next, queue, buckets, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                        backwardStateLabels);
+            }
+        } else {
+            extendBackwardService(label, DroneSchedule.EMPTY, d, queue, buckets,
+                    timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                    context, forbidden, backwardStateLabels);
+            if (d > 0) {
+                for (DroneSchedule schedule : schedules.schedulesByLatestStartUpTo(label.current, d)) {
+                    if ((label.coveredMask & schedule.customerMask) != 0L
+                            || forbidden.droneConflict(label.current, schedule.customerMask)) {
+                        continue;
+                    }
+                    extendBackwardService(label, schedule, d, queue, buckets,
+                            timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                            context, forbidden, backwardStateLabels);
+                }
+            }
+        }
+    }
+
+    private void extendBackwardService(BackwardSplitLabel label, DroneSchedule schedule, int d,
+                                       ArrayDeque<BackwardSplitLabel> queue,
+                                       List<BackwardSplitLabel>[][][][] buckets,
+                                       int timeBucketCount, double timeBucketWidth,
+                                       int loadBucketCount, double loadBucketWidth,
+                                       PricingContext context,
+                                       ForbiddenContext forbidden,
+                                       List<BackwardSplitLabel>[][] backwardStateLabels) {
+        if (!schedule.isEmpty() && forbidden.droneConflict(label.current, schedule.customerMask)) {
+            return;
+        }
+        if (label.current == 0) {
+            return;
+        }
+        double remainingLoad = label.remainingLoad - schedule.demand;
+        if (remainingLoad < -1e-9) {
+            return;
+        }
+        double dwell = Math.max(data.truckService[label.current], schedule.makespan);
+        double latestTime = Math.min(label.latestTime - dwell, data.deadline[label.current]);
+        if (latestTime < data.truckTime[0][label.current] - 1e-9) {
+            return;
+        }
+        long coveredMask = label.coveredMask | customerBit(label.current);
+        if ((coveredMask & schedule.customerMask) != 0L) {
+            return;
+        }
+        coveredMask |= schedule.customerMask;
+        BackwardSplitLabel next = new BackwardSplitLabel(
+                label.current,
+                false,
+                coveredMask,
+                label,
+                schedule,
+                label.depth + 1,
+                latestTime,
+                remainingLoad,
+                label.futureReducedCost + dwell - context.customerDual(label.current) + context.scheduleTerm(schedule),
+                reachableBackwardTruckMask(label.current, coveredMask, latestTime, remainingLoad, d, context),
+                0L
+        );
+        insertBackwardSplit(next, queue, buckets, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                backwardStateLabels);
+    }
+
+    private void insertBackwardSplit(BackwardSplitLabel candidate, ArrayDeque<BackwardSplitLabel> queue,
+                                     List<BackwardSplitLabel>[][][][] buckets,
+                                     int timeBucketCount, double timeBucketWidth,
+                                     int loadBucketCount, double loadBucketWidth,
+                                     List<BackwardSplitLabel>[][] backwardStateLabels) {
+        if (isDominatedBackwardSplit(buckets, candidate, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth)) {
+            return;
+        }
+        removeDominatedBackwardSplit(buckets, candidate, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth);
+        int timeBucketIdx = timeBucketIndex(Math.max(0.0, data.deadline[0] - candidate.latestTime),
+                timeBucketWidth, timeBucketCount);
+        int loadBucketIdx = loadBucketIndex(Math.max(0.0, data.truckCapacity - candidate.remainingLoad),
+                loadBucketWidth, loadBucketCount);
+        backwardSplitBucketList(buckets, candidate.current, candidate.atPrime, timeBucketIdx, loadBucketIdx).add(candidate);
+        if (backwardStateLabels != null) {
+            backwardStateLabels[candidate.current][candidate.atPrime ? 1 : 0].add(candidate);
+        }
+        queue.addLast(candidate);
+    }
+
+    private void initBackwardStateLabels(List<BackwardSplitLabel>[][] backwardStateLabels) {
+        for (int i = 0; i <= data.n; i++) {
+            backwardStateLabels[i][0] = new ArrayList<>();
+            backwardStateLabels[i][1] = new ArrayList<>();
+        }
+    }
+
+    private void tryJoinSplit(SplitLabel forwardLabel, int d, DualValues duals, MasterProblem master,
+                              Set<String> existingSignatures, Set<String> generatedSignatures,
+                              ForbiddenContext forbidden, RequiredContext required,
+                              CandidatePool candidatePool, PricingStats stats,
+                              List<BackwardSplitLabel> backwardLabels) {
+        if (backwardLabels == null || backwardLabels.isEmpty()) {
+            return;
+        }
+        for (BackwardSplitLabel backward : backwardLabels) {
+            if (!backward.active) {
+                continue;
+            }
+            if (backward.current != forwardLabel.current || !backward.atPrime) {
+                continue;
+            }
+            if ((forwardLabel.coveredMask & backward.coveredMask) != 0L) {
+                continue;
+            }
+            if (forwardLabel.time > backward.latestTime + 1e-7) {
+                continue;
+            }
+            RouteColumn joined = joinSplitLabels(forwardLabel, backward, d);
+            if (joined == null) {
+                continue;
+            }
+            double rc = master.reducedCost(joined, duals);
+            if (rc < -1e-6) {
+                addCandidate(joined, rc, existingSignatures, generatedSignatures,
+                        forbidden, required, candidatePool, stats);
+            }
+        }
+    }
+
+    private RouteColumn joinSplitLabels(SplitLabel forwardLabel, BackwardSplitLabel backwardLabel, int d) {
+        PathFragment prefix = reconstructForwardPrefix(forwardLabel);
+        PathFragment suffix = reconstructBackwardSuffix(backwardLabel);
+        if (prefix == null || suffix == null) {
+            return null;
+        }
+        List<Integer> stops = new ArrayList<>(prefix.stops.size() + suffix.stops.size());
+        stops.addAll(prefix.stops);
+        stops.addAll(suffix.stops);
+        List<DroneSchedule> allSchedules = new ArrayList<>(prefix.schedules.size() + suffix.schedules.size());
+        allSchedules.addAll(prefix.schedules);
+        allSchedules.addAll(suffix.schedules);
+        return InitialColumns.makeRoute(data, stops, allSchedules, d);
+    }
+
+    private PathFragment reconstructForwardPrefix(SplitLabel label) {
+        List<SplitLabel> chain = new ArrayList<>();
+        SplitLabel cursor = label;
+        while (cursor != null) {
+            chain.add(cursor);
+            cursor = cursor.parent;
+        }
+        Collections.reverse(chain);
+        List<Integer> stops = new ArrayList<>();
+        stops.add(0);
+        List<DroneSchedule> schedules = new ArrayList<>();
+        for (SplitLabel state : chain) {
+            if (!state.atPrime && state.current != 0) {
+                stops.add(state.current);
+            } else if (state.atPrime && !state.schedule.isEmpty()) {
+                schedules.add(state.schedule);
+            }
+        }
+        return new PathFragment(stops, schedules);
+    }
+
+    private PathFragment reconstructBackwardSuffix(BackwardSplitLabel label) {
+        List<Integer> stops = new ArrayList<>();
+        List<DroneSchedule> schedules = new ArrayList<>();
+        BackwardSplitLabel cursor = label.parent;
+        while (cursor != null) {
+            if (!cursor.atPrime) {
+                if (cursor.current == 0) {
+                    stops.add(0);
+                    break;
+                }
+                stops.add(cursor.current);
+                if (!cursor.schedule.isEmpty()) {
+                    schedules.add(cursor.schedule);
+                }
+            }
+            cursor = cursor.parent;
+        }
+        if (stops.isEmpty() || stops.get(stops.size() - 1) != 0) {
+            stops.add(0);
+        }
+        return new PathFragment(stops, schedules);
+    }
+
     private boolean isDominatedBackwardSplit(List<BackwardSplitLabel>[][][][] buckets, BackwardSplitLabel candidate,
                                              int timeBucketCount, double timeBucketWidth,
                                              int loadBucketCount, double loadBucketWidth) {
@@ -759,7 +1054,7 @@ final class PricingSolver {
                     continue;
                 }
                 for (BackwardSplitLabel old : bucket) {
-                    if (dominatesBackwardSplit(old, candidate)) {
+                    if (old.active && dominatesBackwardSplit(old, candidate)) {
                         return true;
                     }
                 }
@@ -787,7 +1082,9 @@ final class PricingSolver {
                 int size = bucket.size();
                 for (int read = 0; read < size; read++) {
                     BackwardSplitLabel old = bucket.get(read);
-                    if (!dominatesBackwardSplit(candidate, old)) {
+                    if (old.active && dominatesBackwardSplit(candidate, old)) {
+                        old.active = false;
+                    } else {
                         bucket.set(write++, old);
                     }
                 }
@@ -1079,6 +1376,7 @@ final class PricingSolver {
         int poolRejections;
         int candidateRoutes;
         int selectedRoutes;
+        int backwardLabelsProcessed;
         boolean interrupted;
         boolean labelLimitHit;
         boolean scheduleLimitHit;
@@ -1090,6 +1388,7 @@ final class PricingSolver {
         boolean candidatePoolSaturatedStop;
         boolean mipProofPricing;
         boolean alternatePricing;
+        boolean splitBidirectional;
 
         boolean bucketTrimmed() {
             return bucketTrimEvents > 0;
@@ -1141,8 +1440,9 @@ final class PricingSolver {
 
         String summary() {
             return String.format(
-                    "labels=%d inactive=%d cand=%d selected=%d neg=%d dup=%d trim=%d schedCap=%s labelCap=%s neighCap=%s time=%s poolStop=%s proof=%s%s%s",
+                    "labels=%d bwd=%d inactive=%d cand=%d selected=%d neg=%d dup=%d trim=%d schedCap=%s labelCap=%s neighCap=%s time=%s poolStop=%s proof=%s%s%s",
                     labelsProcessed,
+                    backwardLabelsProcessed,
                     inactiveLabelsSkipped,
                     candidateRoutes,
                     selectedRoutes,
@@ -1158,7 +1458,8 @@ final class PricingSolver {
                     proofMode ? " finalProof" : "",
                     stabilizedPricing ? " stabilized" : "")
                     + (mipProofPricing ? " mipProof" : "")
-                    + (alternatePricing ? " altSpr" : "");
+                    + (alternatePricing ? " altSpr" : "")
+                    + (splitBidirectional ? " splitBidir" : "");
         }
     }
 
@@ -1208,6 +1509,16 @@ final class PricingSolver {
         CandidateRoute(RouteColumn route, double reducedCost) {
             this.route = route;
             this.reducedCost = reducedCost;
+        }
+    }
+
+    private static final class PathFragment {
+        final List<Integer> stops;
+        final List<DroneSchedule> schedules;
+
+        PathFragment(List<Integer> stops, List<DroneSchedule> schedules) {
+            this.stops = stops;
+            this.schedules = schedules;
         }
     }
 
@@ -1386,6 +1697,7 @@ final class PricingSolver {
         final double futureReducedCost;
         final long reachableTruckMask;
         final long reachableDroneMask;
+        boolean active = true;
 
         BackwardSplitLabel(int current, boolean atPrime, long coveredMask, BackwardSplitLabel parent,
                            DroneSchedule schedule, int depth, double latestTime, double remainingLoad,
