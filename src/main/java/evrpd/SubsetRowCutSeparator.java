@@ -37,6 +37,7 @@ final class SubsetRowCutSeparator {
         }
         if (config.useLimitedMemoryRankOne) {
             addGreedyOddCandidates(data, values, existing, candidates, config);
+            addGreedyWeightedCandidates(data, values, existing, candidates, config);
         }
         candidates.sort(Comparator.comparingDouble((ScoredCut c) -> c.violation).reversed());
         int limit = Math.min(config.subsetRowMaxCutsPerRound, remainingTotal);
@@ -100,6 +101,50 @@ final class SubsetRowCutSeparator {
                     addIfViolated(values, existing, candidates, cut, tolerance);
                 }
             }
+        }
+    }
+
+    private static void addGreedyWeightedCandidates(InstanceData data,
+                                                    List<MasterProblem.SolutionValue> values,
+                                                    Set<String> existing,
+                                                    List<ScoredCut> candidates,
+                                                    SolverConfig config) {
+        int maxSize = Math.min(data.n, Math.max(3, config.subsetRowGreedyMaxSetSize));
+        int top = Math.min(data.n, Math.max(0, config.subsetRowGreedyTopCustomers));
+        if (top < 4 || maxSize <= Math.max(3, config.subsetRowMaxSetSize)) {
+            return;
+        }
+        int[] ranked = rankCustomers(values, data.n);
+        double tolerance = config.subsetRowViolationTolerance;
+        for (int support = Math.max(4, config.subsetRowMaxSetSize + 1); support <= maxSize; support++) {
+            if (support > top) {
+                continue;
+            }
+            for (int start = 0; start + support <= top; start++) {
+                int[] chosen = Arrays.copyOfRange(ranked, start, start + support);
+                Arrays.sort(chosen);
+                tryGreedyWeightedTemplate(data, values, existing, candidates, chosen,
+                        uniformWeights(chosen.length, 1), 3, tolerance, config);
+                tryGreedyWeightedTemplate(data, values, existing, candidates, chosen,
+                        uniformWeights(chosen.length, 2), 3, tolerance, config);
+                tryGreedyWeightedTemplate(data, values, existing, candidates, chosen,
+                        uniformWeights(chosen.length, 3), 4, tolerance, config);
+            }
+        }
+    }
+
+    private static void tryGreedyWeightedTemplate(InstanceData data,
+                                                  List<MasterProblem.SolutionValue> values,
+                                                  Set<String> existing,
+                                                  List<ScoredCut> candidates,
+                                                  int[] chosen,
+                                                  int[] weights,
+                                                  int denominator,
+                                                  double tolerance,
+                                                  SolverConfig config) {
+        SubsetRowCut cut = selectLimitedMemoryCut(data, values, chosen, weights, denominator, tolerance, config);
+        if (cut != null) {
+            addIfViolated(values, existing, candidates, cut, tolerance);
         }
     }
 
@@ -684,6 +729,12 @@ final class SubsetRowCutSeparator {
             }
         }
         return Arrays.copyOf(values, write);
+    }
+
+    private static int[] uniformWeights(int n, int weight) {
+        int[] out = new int[n];
+        Arrays.fill(out, weight);
+        return out;
     }
 
     private static int[] removeAt(List<Integer> values, int idx) {
