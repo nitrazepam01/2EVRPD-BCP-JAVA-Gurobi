@@ -933,6 +933,9 @@ final class PricingSolver {
         }
         double dwell = Math.max(data.truckService[label.current], schedule.makespan);
         double latestTime = Math.min(label.latestTime - dwell, data.deadline[label.current]);
+        if (!schedule.isEmpty()) {
+            latestTime = Math.min(latestTime, schedule.latestStart);
+        }
         if (latestTime < data.truckTime[0][label.current] - 1e-9) {
             return;
         }
