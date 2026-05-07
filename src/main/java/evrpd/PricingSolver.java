@@ -1024,7 +1024,9 @@ final class PricingSolver {
             if (forwardLabel.time > backward.latestTime + 1e-7) {
                 continue;
             }
-            if (forwardLabel.atPrime && backward.atPrime) {
+            if (forwardLabel.atPrime && backward.atPrime
+                    && !forwardLabel.schedule.isEmpty()
+                    && !backward.schedule.isEmpty()) {
                 int forwardPaths = forwardLabel.schedule.dronePaths.size();
                 int backwardPaths = backward.schedule.dronePaths.size();
                 if (forwardPaths > backwardPaths) {
