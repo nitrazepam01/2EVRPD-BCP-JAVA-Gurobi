@@ -400,11 +400,13 @@ final class PricingSolver {
             processed++;
             stats.labelsProcessed++;
 
+            if (label.current != 0 && config.useSplitBidirectional && backwardStateLabels != null) {
+                tryJoinSplit(label, d, duals, master, existingSignatures, generatedSignatures,
+                        forbidden, required, candidatePool, stats,
+                        backwardStateLabels[label.current][label.atPrime ? 1 : 0]);
+            }
+
             if (label.atPrime && label.current != 0) {
-                if (config.useSplitBidirectional && backwardStateLabels != null) {
-                    tryJoinSplit(label, d, duals, master, existingSignatures, generatedSignatures,
-                            forbidden, required, candidatePool, stats, backwardStateLabels[label.current][1]);
-                }
                 double rcComplete = label.reducedCostSoFar + data.truckTime[label.current][0]
                         + context.truckArcTerm(label.current, 0)
                         - duals.vehicle - d * duals.drone + context.branchConstantTerm();
@@ -978,11 +980,19 @@ final class PricingSolver {
             if (!backward.active) {
                 continue;
             }
-            if (backward.current != forwardLabel.current || !backward.atPrime) {
+            if (backward.current != forwardLabel.current || backward.atPrime != forwardLabel.atPrime) {
                 continue;
             }
-            if ((forwardLabel.coveredMask & backward.coveredMask) != 0L) {
-                continue;
+            long overlap = forwardLabel.coveredMask & backward.coveredMask;
+            if (forwardLabel.atPrime) {
+                if (overlap != 0L) {
+                    continue;
+                }
+            } else {
+                long allowedOverlap = customerBit(forwardLabel.current);
+                if ((overlap & ~allowedOverlap) != 0L) {
+                    continue;
+                }
             }
             if (forwardLabel.time > backward.latestTime + 1e-7) {
                 continue;
@@ -1010,6 +1020,9 @@ final class PricingSolver {
         stops.addAll(suffix.stops);
         List<DroneSchedule> allSchedules = new ArrayList<>(prefix.schedules.size() + suffix.schedules.size());
         allSchedules.addAll(prefix.schedules);
+        if (!forwardLabel.atPrime && backwardLabel.current != 0 && !backwardLabel.schedule.isEmpty()) {
+            allSchedules.add(backwardLabel.schedule);
+        }
         allSchedules.addAll(suffix.schedules);
         return InitialColumns.makeRoute(data, stops, allSchedules, d);
     }
