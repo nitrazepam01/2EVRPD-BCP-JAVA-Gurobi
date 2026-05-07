@@ -1313,6 +1313,9 @@ final class PricingSolver {
         if (a.serviceCarry > b.serviceCarry + 1e-9) {
             return false;
         }
+        if (!dominatesBackwardSchedulePaths(a.schedule, b.schedule)) {
+            return false;
+        }
         if ((a.reachableTruckMask & b.reachableTruckMask) != b.reachableTruckMask) {
             return false;
         }
@@ -1320,6 +1323,32 @@ final class PricingSolver {
             return false;
         }
         return a.futureReducedCost <= b.futureReducedCost + 1e-9;
+    }
+
+    private static boolean dominatesBackwardSchedulePaths(DroneSchedule a, DroneSchedule b) {
+        if (a == null || b == null) {
+            return true;
+        }
+        if (a.isEmpty() || b.isEmpty() || a.pathDurations.length != b.pathDurations.length) {
+            return true;
+        }
+        double[] aLatest = java.util.Arrays.copyOf(a.pathLatestStarts, a.pathLatestStarts.length);
+        double[] bLatest = java.util.Arrays.copyOf(b.pathLatestStarts, b.pathLatestStarts.length);
+        double[] aDur = java.util.Arrays.copyOf(a.pathDurations, a.pathDurations.length);
+        double[] bDur = java.util.Arrays.copyOf(b.pathDurations, b.pathDurations.length);
+        java.util.Arrays.sort(aLatest);
+        java.util.Arrays.sort(bLatest);
+        java.util.Arrays.sort(aDur);
+        java.util.Arrays.sort(bDur);
+        for (int i = 0; i < aLatest.length; i++) {
+            if (aLatest[i] + 1e-9 < bLatest[i]) {
+                return false;
+            }
+            if (aDur[i] > bDur[i] + 1e-9) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private List<BackwardSplitLabel> backwardSplitBucketList(List<BackwardSplitLabel>[][][][] buckets, int node,
