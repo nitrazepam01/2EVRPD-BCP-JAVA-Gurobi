@@ -36,8 +36,10 @@ final class SubsetRowCutSeparator {
                     config);
         }
         if (config.useLimitedMemoryRankOne) {
-            addGreedyOddCandidates(data, values, existing, candidates, config);
-            addGreedyWeightedCandidates(data, values, existing, candidates, config);
+            if (!addExactTopPoolCandidates(data, values, existing, candidates, config)) {
+                addGreedyOddCandidates(data, values, existing, candidates, config);
+                addGreedyWeightedCandidates(data, values, existing, candidates, config);
+            }
         }
         candidates.sort(Comparator.comparingDouble((ScoredCut c) -> c.violation).reversed());
         int limit = Math.min(config.subsetRowMaxCutsPerRound, remainingTotal);
@@ -101,6 +103,67 @@ final class SubsetRowCutSeparator {
                     addIfViolated(values, existing, candidates, cut, tolerance);
                 }
             }
+        }
+    }
+
+    private static boolean addExactTopPoolCandidates(InstanceData data,
+                                                     List<MasterProblem.SolutionValue> values,
+                                                     Set<String> existing,
+                                                     List<ScoredCut> candidates,
+                                                     SolverConfig config) {
+        int top = Math.min(data.n, Math.max(0, config.subsetRowGreedyTopCustomers));
+        int maxSize = Math.min(data.n, Math.max(3, config.subsetRowGreedyMaxSetSize));
+        int minSize = Math.max(3, config.subsetRowMaxSetSize + 1);
+        if (top < minSize || top > 10 || maxSize < minSize) {
+            return false;
+        }
+        int[] ranked = rankCustomers(values, data.n);
+        int[] pool = Arrays.copyOf(ranked, top);
+        for (int size = minSize; size <= maxSize; size++) {
+            int[] chosen = new int[size];
+            enumerateExactTopPoolCandidates(data, values, existing, candidates, pool, chosen,
+                    0, 0, size, config);
+        }
+        return true;
+    }
+
+    private static void enumerateExactTopPoolCandidates(InstanceData data,
+                                                        List<MasterProblem.SolutionValue> values,
+                                                        Set<String> existing,
+                                                        List<ScoredCut> candidates,
+                                                        int[] pool,
+                                                        int[] chosen,
+                                                        int depth,
+                                                        int start,
+                                                        int size,
+                                                        SolverConfig config) {
+        if (depth == size) {
+            int[] support = Arrays.copyOf(chosen, chosen.length);
+            Arrays.sort(support);
+            double tolerance = config.subsetRowViolationTolerance;
+            if ((support.length & 1) == 1) {
+                int[] unitWeights = new int[support.length];
+                Arrays.fill(unitWeights, 1);
+                SubsetRowCut cut = selectLimitedMemoryCut(data, values, support, unitWeights, 2, tolerance, config);
+                if (cut != null) {
+                    addIfViolated(values, existing, candidates, cut, tolerance);
+                }
+            }
+            if (support.length >= 4) {
+                tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                        uniformWeights(support.length, 1), 3, tolerance, config);
+                tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                        uniformWeights(support.length, 2), 3, tolerance, config);
+                tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                        uniformWeights(support.length, 3), 4, tolerance, config);
+            }
+            return;
+        }
+        int remaining = size - depth - 1;
+        for (int idx = start; idx <= pool.length - remaining - 1; idx++) {
+            chosen[depth] = pool[idx];
+            enumerateExactTopPoolCandidates(data, values, existing, candidates, pool, chosen,
+                    depth + 1, idx + 1, size, config);
         }
     }
 
