@@ -372,10 +372,6 @@ final class PricingSolver {
             }
             processed++;
             stats.labelsProcessed++;
-            if (!stats.proofMode && shouldStopOnSaturatedPool(candidatePool, pricingStart, stats)) {
-                stats.candidatePoolSaturatedStop = true;
-                return false;
-            }
 
             if (label.atPrime && label.current != 0) {
                 double rcComplete = label.reducedCostSoFar + data.truckTime[label.current][0]
