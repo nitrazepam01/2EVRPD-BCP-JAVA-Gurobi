@@ -71,6 +71,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - 对应论文 Section 5 的 RCSP pricing。
   - label 状态包括当前 truck node、时间、载重、覆盖集合、truck path、drone schedules、约化成本。
   - 新增实验开关 `--split-pricing`：提供一条显式 `V / V'` 两相扩展路径。该路径把“truck arc 到客户”和“客户点 service / drone schedule arc”拆成两个 label transition，更贴近论文 5.1 的图定义。
+  - `--split-pricing` 路径现已额外维护 `omega1 / omega2` 风格的可达集合掩码：在 `V'` 相位记录后续可达 truck customers，在 `V` 相位记录当前 launch 点下可由 drone schedule 覆盖的 customer union。dominance 会要求被支配标签的可达集合是支配标签可达集合的子集，这比默认 fused 路径更接近 reference 中的 Proposition 1 / omega-set 语义。
   - 支持 forbidden truck arc / drone dispatch 预过滤；右分支 `>=` 约束保留在 master 中，并通过分支约束对偶进入 pricing，不能把每条新列都强制过滤为“必须包含该 arc”。
   - label 部分约化成本已纳入客户、ARCC、truck-arc branch、drone-dispatch branch 的对偶贡献，避免加割后用不一致 reduced cost 做支配。
   - 对当前 40 客户以内算例，label 覆盖集合使用 `long` 位掩码；`is covered`、集合并、支配中的子集判断分别用 `&`、`|`、`& ~` 完成，避免 `BitSet.clone()/andNot()` 的反复对象分配。
