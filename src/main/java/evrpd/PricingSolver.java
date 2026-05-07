@@ -1041,6 +1041,10 @@ final class PricingSolver {
                 if (forwardPaths > backwardPaths) {
                     continue;
                 }
+            } else if (!forwardLabel.atPrime && !backward.schedule.isEmpty()) {
+                if (forwardLabel.time > backward.schedule.latestStart + 1e-7) {
+                    continue;
+                }
             }
             double joinLoadLimit = backward.remainingLoad + data.demand[forwardLabel.current];
             if (!forwardLabel.atPrime && !backward.schedule.isEmpty()) {
