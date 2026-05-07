@@ -71,6 +71,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - 对应论文 Section 5 的 RCSP pricing。
   - label 状态包括当前 truck node、时间、载重、覆盖集合、truck path、drone schedules、约化成本。
   - 新增实验开关 `--split-pricing`：提供一条显式 `V / V'` 两相扩展路径。该路径把“truck arc 到客户”和“客户点 service / drone schedule arc”拆成两个 label transition，更贴近论文 5.1 的图定义。
+  - `--exact` 现在会自动启用 `--split-pricing`。也就是说，严格证明 / 严格复现实验默认走更接近论文图语义的 pricing 路径，而默认 fused pricing 继续承担当前性能主线。
   - `--split-pricing` 路径现已额外维护 `omega1 / omega2` 风格的可达集合掩码：在 `V'` 相位记录后续可达 truck customers，在 `V` 相位记录当前 launch 点下可由 drone schedule 覆盖的 customer union。dominance 会要求被支配标签的可达集合是支配标签可达集合的子集，这比默认 fused 路径更接近 reference 中的 Proposition 1 / omega-set 语义。
   - 为了让 `--split-pricing` 更像严格复现路径，它不再沿用默认 fused 路径的 `maxSchedulesPerExtension` 截断；schedule cap 仍保留在默认主线中。
   - 同理，`--split-pricing` 也不再使用 `candidatePoolSaturatedStop` 这个性能启发式提前停止条件；默认主线仍保留该停机规则。

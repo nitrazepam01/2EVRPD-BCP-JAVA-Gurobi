@@ -141,6 +141,7 @@ public final class Main {
                 c.mipProofTimeLimitSeconds = Double.parseDouble(args[++i]);
             } else if ("--exact".equals(a)) {
                 c.exactMode = true;
+                c.useSplitNodePricing = true;
                 c.useThreeStagePricing = false;
                 c.useInspectionPool = false;
                 c.useDualStabilization = false;
