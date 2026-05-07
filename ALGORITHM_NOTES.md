@@ -78,6 +78,12 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - 同理，`--split-pricing` 也不再使用 `candidatePoolSaturatedStop` 这个性能启发式提前停止条件；默认主线仍保留该停机规则。
   - `--split-pricing` 还在 split label buckets 上加入了额外的 load 维度：现在 bucket key 是 `(node, phase, timeBucket, loadBucket)`，从“只有时间 bucket”进一步靠近论文中“按资源 bucket 组织 label”的思路，但仍未达到完整 bucket-graph / bucket-arc elimination。
   - `--split-pricing` 当前在固定 `d` 的子问题里，不再只枚举“恰好使用 `d` 架无人机”的 launch schedules，而是允许使用“至多 `d` 架”的 schedule 聚合视图。这更贴近论文中“卡车 equipped with `d` drones，但某次 launch 可以实际只用其中一部分”的图语义。
+  - 2026-05-07 严格定价路径审计结论：`--split-pricing` 已经补上 `V/V'`、`omega1/omega2`、time+load buckets、up-to-`d` schedules、去掉 schedule cap / candidate-pool early stop / proof shortcuts 等结构，但相对 reference `BidirectionalLabeling.java` 仍缺四块核心能力：
+    1. 前向 label 还没有 reference 中的完整 `pi[0..d]` 多机时间向量；
+    2. 没有 backward labels、half-time cutoff 和前后向 join；
+    3. 没有 backward 侧的 `rho / C1 / C2` 资源与对应 dominance；
+    4. 没有 reference 中基于前后向状态的更强定价证明链。
+  - 因此，后续若继续推进论文级严格复现，下一阶段应直接做 `bidirectional / richer-state` 大重构，而不是继续在当前 split label 上拼局部 dominance 条件。
   - 支持 forbidden truck arc / drone dispatch 预过滤；右分支 `>=` 约束保留在 master 中，并通过分支约束对偶进入 pricing，不能把每条新列都强制过滤为“必须包含该 arc”。
   - label 部分约化成本已纳入客户、ARCC、truck-arc branch、drone-dispatch branch 的对偶贡献，避免加割后用不一致 reduced cost 做支配。
   - 对当前 40 客户以内算例，label 覆盖集合使用 `long` 位掩码；`is covered`、集合并、支配中的子集判断分别用 `&`、`|`、`& ~` 完成，避免 `BitSet.clone()/andNot()` 的反复对象分配。
