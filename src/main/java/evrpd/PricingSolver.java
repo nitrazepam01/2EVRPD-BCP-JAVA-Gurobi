@@ -365,6 +365,10 @@ final class PricingSolver {
         List<BackwardSplitLabel>[][] backwardStateLabels = config.useSplitBidirectional
                 ? new List[data.n + 1][2]
                 : null;
+        @SuppressWarnings("unchecked")
+        List<SplitLabel>[][] forwardStateLabels = config.useSplitBidirectional
+                ? new List[data.n + 1][2]
+                : null;
         ArrayDeque<BackwardSplitLabel> backwardQueue = config.useSplitBidirectional ? new ArrayDeque<>() : null;
 
         PricingContext context = new PricingContext(data, master, duals, d);
@@ -383,105 +387,108 @@ final class PricingSolver {
                     loadBucketWidth, loadBucketCount);
             backwardSplitBucketList(backwardBuckets, 0, false, timeBucketIdx, loadBucketIdx).add(backwardRoot);
             initBackwardStateLabels(backwardStateLabels);
+            initForwardStateLabels(forwardStateLabels);
             backwardStateLabels[0][0].add(backwardRoot);
+            forwardStateLabels[0][1].add(root);
         }
 
         int processed = 0;
-        while (!queue.isEmpty() && processed < config.labelLimitPerPricing) {
-            if (elapsed(pricingStart) > config.pricingTimeLimitSeconds) {
-                stats.timeInterrupted = true;
-                return false;
-            }
-            SplitLabel label = queue.poll();
-            if (!label.active) {
-                stats.inactiveLabelsSkipped++;
-                continue;
-            }
-            processed++;
-            stats.labelsProcessed++;
+        while ((!queue.isEmpty() || (config.useSplitBidirectional && backwardQueue != null && !backwardQueue.isEmpty()))
+                && processed < config.labelLimitPerPricing) {
+            if (!queue.isEmpty()) {
+                if (elapsed(pricingStart) > config.pricingTimeLimitSeconds) {
+                    stats.timeInterrupted = true;
+                    return false;
+                }
+                SplitLabel label = queue.poll();
+                if (!label.active) {
+                    stats.inactiveLabelsSkipped++;
+                } else {
+                    processed++;
+                    stats.labelsProcessed++;
 
-            if (label.current != 0 && config.useSplitBidirectional && backwardStateLabels != null) {
-                tryJoinSplit(label, d, duals, master, existingSignatures, generatedSignatures,
-                        forbidden, required, candidatePool, stats,
-                        backwardStateLabels[label.current][label.atPrime ? 1 : 0]);
-            }
-
-            if (label.atPrime && label.current != 0) {
-                double rcComplete = label.reducedCostSoFar + data.truckTime[label.current][0]
-                        + context.truckArcTerm(label.current, 0)
-                        - duals.vehicle - d * duals.drone + context.branchConstantTerm();
-                if (rcComplete < -1e-6) {
-                    RouteColumn route = label.toRoute(data, d, label.time + data.truckTime[label.current][0]);
-                    rcComplete = master.reducedCost(route, duals);
-                    if (rcComplete < -1e-6) {
-                        RouteColumn refined = RouteRefiner.refine(data, route);
-                        double refinedRc = master.reducedCost(refined, duals);
-                        if (refinedRc < rcComplete + 1e-7) {
-                            route = refined;
-                            rcComplete = refinedRc;
+                    if (label.atPrime && label.current != 0) {
+                        double rcComplete = label.reducedCostSoFar + data.truckTime[label.current][0]
+                                + context.truckArcTerm(label.current, 0)
+                                - duals.vehicle - d * duals.drone + context.branchConstantTerm();
+                        if (rcComplete < -1e-6) {
+                            RouteColumn route = label.toRoute(data, d, label.time + data.truckTime[label.current][0]);
+                            rcComplete = master.reducedCost(route, duals);
+                            if (rcComplete < -1e-6) {
+                                RouteColumn refined = RouteRefiner.refine(data, route);
+                                double refinedRc = master.reducedCost(refined, duals);
+                                if (refinedRc < rcComplete + 1e-7) {
+                                    route = refined;
+                                    rcComplete = refinedRc;
+                                }
+                                addCandidate(route, rcComplete, existingSignatures, generatedSignatures,
+                                        forbidden, required, candidatePool, stats);
+                            }
                         }
-                        addCandidate(route, rcComplete, existingSignatures, generatedSignatures,
-                                forbidden, required, candidatePool, stats);
                     }
-                }
-            }
 
-            if (label.atPrime) {
-                if (config.useSplitBidirectional && forwardCutoff(label) >= halfTime - 1e-9) {
-                    continue;
-                }
-                for (int next : context.successors(label.current)) {
-                    long nextBit = customerBit(next);
-                    if ((label.coveredMask & nextBit) != 0L) {
-                        continue;
-                    }
-                    if (forbidden.truck(label.current, next)) {
-                        continue;
-                    }
-                    double arrival = label.time + data.truckTime[label.current][next];
-                    if (arrival > data.deadline[next] + 1e-7) {
-                        continue;
-                    }
-                    tryDriveSplit(label, next, arrival, d, queue, buckets,
-                            timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                            context, stats);
-                }
-            } else {
-                tryServeSplit(label, DroneSchedule.EMPTY, d, queue, buckets,
-                        timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                        context, forbidden, stats);
-                if (d > 0) {
-                    List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStartUpTo(label.current, d);
-                    int feasibleByStart = latestStartPrefix(launchSchedules, label.time);
-                    for (int si = 0; si < feasibleByStart; si++) {
-                        DroneSchedule schedule = launchSchedules.get(si);
-                        if ((label.coveredMask & schedule.customerMask) != 0L
-                                || forbidden.droneConflict(label.current, schedule.customerMask)) {
-                            continue;
+                    if (label.atPrime) {
+                        if (!(config.useSplitBidirectional && forwardCutoff(label) >= halfTime - 1e-9)) {
+                            for (int next : context.successors(label.current)) {
+                                long nextBit = customerBit(next);
+                                if ((label.coveredMask & nextBit) != 0L) {
+                                    continue;
+                                }
+                                if (forbidden.truck(label.current, next)) {
+                                    continue;
+                                }
+                                double arrival = label.time + data.truckTime[label.current][next];
+                                if (arrival > data.deadline[next] + 1e-7) {
+                                    continue;
+                                }
+                                tryDriveSplit(label, next, arrival, d, queue, buckets,
+                                        timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                                        context, stats, forwardStateLabels);
+                            }
                         }
-                        tryServeSplit(label, schedule, d, queue, buckets,
+                    } else {
+                        tryServeSplit(label, DroneSchedule.EMPTY, d, queue, buckets,
                                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                                context, forbidden, stats);
+                                context, forbidden, stats, forwardStateLabels);
+                        if (d > 0) {
+                            List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStartUpTo(label.current, d);
+                            int feasibleByStart = latestStartPrefix(launchSchedules, label.time);
+                            for (int si = 0; si < feasibleByStart; si++) {
+                                DroneSchedule schedule = launchSchedules.get(si);
+                                if ((label.coveredMask & schedule.customerMask) != 0L
+                                        || forbidden.droneConflict(label.current, schedule.customerMask)) {
+                                    continue;
+                                }
+                                tryServeSplit(label, schedule, d, queue, buckets,
+                                        timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                                        context, forbidden, stats, forwardStateLabels);
+                            }
+                        }
                     }
                 }
             }
 
-            if (config.useSplitBidirectional && backwardQueue != null && !backwardQueue.isEmpty()) {
+            if (config.useSplitBidirectional && backwardQueue != null && !backwardQueue.isEmpty()
+                    && processed < config.labelLimitPerPricing) {
                 if (elapsed(pricingStart) > config.pricingTimeLimitSeconds) {
                     stats.timeInterrupted = true;
                     return false;
                 }
                 BackwardSplitLabel backward = backwardQueue.pollFirst();
                 if (backward != null && backward.active) {
+                    processed++;
                     stats.backwardLabelsProcessed++;
-                    if (backwardCutoff(backward) <= halfTime + 1e-9) {
-                        continue;
+                    if (backwardCutoff(backward) > halfTime + 1e-9) {
+                        extendBackwardSplit(backward, d, backwardQueue, backwardBuckets,
+                                timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
+                                context, forbidden, backwardStateLabels);
                     }
-                    extendBackwardSplit(backward, d, backwardQueue, backwardBuckets,
-                            timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                            context, forbidden, backwardStateLabels);
                 }
             }
+        }
+        if (config.useSplitBidirectional && forwardStateLabels != null && backwardStateLabels != null) {
+            joinSplitFrontiers(d, duals, master, existingSignatures, generatedSignatures,
+                    forbidden, required, candidatePool, stats, forwardStateLabels, backwardStateLabels);
         }
         if (!queue.isEmpty()) {
             stats.labelLimitHit = true;
@@ -509,7 +516,8 @@ final class PricingSolver {
                                int loadBucketCount,
                                double loadBucketWidth,
                                PricingContext context,
-                               PricingStats stats) {
+                               PricingStats stats,
+                               List<SplitLabel>[][] forwardStateLabels) {
         double load = label.load + data.demand[next];
         if (label.current == 0) {
             load += d * data.droneEquipmentWeight;
@@ -537,6 +545,9 @@ final class PricingSolver {
         int loadBucketIdx = loadBucketIndex(nextLabel.load, loadBucketWidth, loadBucketCount);
         List<SplitLabel> bucket = splitBucketList(buckets, next, false, timeBucketIdx, loadBucketIdx);
         bucket.add(nextLabel);
+        if (forwardStateLabels != null) {
+            forwardStateLabels[next][0].add(nextLabel);
+        }
         trimSplitBucket(bucket, nextLabel, stats);
         if (nextLabel.active) {
             queue.add(nextLabel);
@@ -552,7 +563,8 @@ final class PricingSolver {
                                double loadBucketWidth,
                                PricingContext context,
                                ForbiddenContext forbidden,
-                               PricingStats stats) {
+                               PricingStats stats,
+                               List<SplitLabel>[][] forwardStateLabels) {
         if (!schedule.isEmpty() && forbidden.droneConflict(label.current, schedule.customerMask)) {
             return;
         }
@@ -596,6 +608,9 @@ final class PricingSolver {
         int loadBucketIdx = loadBucketIndex(nextLabel.load, loadBucketWidth, loadBucketCount);
         List<SplitLabel> bucket = splitBucketList(buckets, label.current, true, timeBucketIdx, loadBucketIdx);
         bucket.add(nextLabel);
+        if (forwardStateLabels != null) {
+            forwardStateLabels[label.current][1].add(nextLabel);
+        }
         trimSplitBucket(bucket, nextLabel, stats);
         if (nextLabel.active) {
             queue.add(nextLabel);
@@ -871,6 +886,8 @@ final class PricingSolver {
                         label.depth + 1,
                         latestTime,
                         remainingLoad,
+                        prev == 0 ? 0.0 : data.truckService[prev],
+                        label.customerDualCredit + (prev == 0 ? 0.0 : context.customerDual(prev)),
                         label.futureReducedCost + data.truckTime[prev][label.current] + context.truckArcTerm(prev, label.current),
                         0L,
                         reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d)
@@ -933,6 +950,8 @@ final class PricingSolver {
                 label.depth + 1,
                 latestTime,
                 remainingLoad,
+                label.serviceCarry + dwell,
+                label.customerDualCredit + context.customerDual(label.current),
                 label.futureReducedCost + dwell - context.customerDual(label.current) + context.scheduleTerm(schedule),
                 reachableBackwardTruckMask(label.current, coveredMask, latestTime, remainingLoad, d, context),
                 0L
@@ -965,6 +984,13 @@ final class PricingSolver {
         for (int i = 0; i <= data.n; i++) {
             backwardStateLabels[i][0] = new ArrayList<>();
             backwardStateLabels[i][1] = new ArrayList<>();
+        }
+    }
+
+    private void initForwardStateLabels(List<SplitLabel>[][] forwardStateLabels) {
+        for (int i = 0; i <= data.n; i++) {
+            forwardStateLabels[i][0] = new ArrayList<>();
+            forwardStateLabels[i][1] = new ArrayList<>();
         }
     }
 
@@ -1005,6 +1031,30 @@ final class PricingSolver {
             if (rc < -1e-6) {
                 addCandidate(joined, rc, existingSignatures, generatedSignatures,
                         forbidden, required, candidatePool, stats);
+            }
+        }
+    }
+
+    private void joinSplitFrontiers(int d, DualValues duals, MasterProblem master,
+                                    Set<String> existingSignatures, Set<String> generatedSignatures,
+                                    ForbiddenContext forbidden, RequiredContext required,
+                                    CandidatePool candidatePool, PricingStats stats,
+                                    List<SplitLabel>[][] forwardStateLabels,
+                                    List<BackwardSplitLabel>[][] backwardStateLabels) {
+        for (int node = 1; node <= data.n; node++) {
+            for (int phase = 0; phase <= 1; phase++) {
+                List<SplitLabel> forward = forwardStateLabels[node][phase];
+                List<BackwardSplitLabel> backward = backwardStateLabels[node][phase];
+                if (forward == null || backward == null || forward.isEmpty() || backward.isEmpty()) {
+                    continue;
+                }
+                for (SplitLabel fwd : forward) {
+                    if (!fwd.active) {
+                        continue;
+                    }
+                    tryJoinSplit(fwd, d, duals, master, existingSignatures, generatedSignatures,
+                            forbidden, required, candidatePool, stats, backward);
+                }
             }
         }
     }
@@ -1727,6 +1777,8 @@ final class PricingSolver {
         final int depth;
         final double latestTime;
         final double remainingLoad;
+        final double serviceCarry;
+        final double customerDualCredit;
         final double futureReducedCost;
         final long reachableTruckMask;
         final long reachableDroneMask;
@@ -1734,6 +1786,7 @@ final class PricingSolver {
 
         BackwardSplitLabel(int current, boolean atPrime, long coveredMask, BackwardSplitLabel parent,
                            DroneSchedule schedule, int depth, double latestTime, double remainingLoad,
+                           double serviceCarry, double customerDualCredit,
                            double futureReducedCost, long reachableTruckMask, long reachableDroneMask) {
             this.current = current;
             this.atPrime = atPrime;
@@ -1743,6 +1796,8 @@ final class PricingSolver {
             this.depth = depth;
             this.latestTime = latestTime;
             this.remainingLoad = remainingLoad;
+            this.serviceCarry = serviceCarry;
+            this.customerDualCredit = customerDualCredit;
             this.futureReducedCost = futureReducedCost;
             this.reachableTruckMask = reachableTruckMask;
             this.reachableDroneMask = reachableDroneMask;
@@ -1758,6 +1813,8 @@ final class PricingSolver {
                     0,
                     data.deadline[0],
                     data.truckCapacity - d * data.droneEquipmentWeight,
+                    0.0,
+                    0.0,
                     0.0,
                     0L,
                     0L
