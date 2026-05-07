@@ -710,6 +710,127 @@ final class PricingSolver {
         return mask;
     }
 
+    private long reachableBackwardTruckMask(int current, long coveredMask, double latestTime, double remainingLoad,
+                                            int d, PricingContext context) {
+        long mask = 0L;
+        for (int prev : context.predecessors(current)) {
+            long bit = customerBit(prev);
+            if ((coveredMask & bit) != 0L) {
+                continue;
+            }
+            double truckDemand = prev == 0 ? 0.0 : data.demand[prev];
+            if (remainingLoad - truckDemand < -1e-9) {
+                continue;
+            }
+            double departPrev = latestTime - data.truckTime[prev][current];
+            if (current != 0) {
+                departPrev -= data.truckService[current];
+            }
+            if (prev != 0 && departPrev > data.deadline[prev] + 1e-7) {
+                continue;
+            }
+            if (prev == 0) {
+                if (departPrev < -1e-9) {
+                    continue;
+                }
+            } else {
+                if (departPrev < data.truckTime[0][prev] - 1e-9) {
+                    continue;
+                }
+            }
+            mask |= bit;
+        }
+        return mask;
+    }
+
+    private boolean isDominatedBackwardSplit(List<BackwardSplitLabel>[][][][] buckets, BackwardSplitLabel candidate,
+                                             int timeBucketCount, double timeBucketWidth,
+                                             int loadBucketCount, double loadBucketWidth) {
+        int current = candidate.current;
+        int phase = candidate.atPrime ? 1 : 0;
+        int timeStart = timeBucketIndex(Math.max(0.0, data.deadline[0] - candidate.latestTime),
+                timeBucketWidth, timeBucketCount);
+        int loadStart = loadBucketIndex(Math.max(0.0, data.truckCapacity - candidate.remainingLoad),
+                loadBucketWidth, loadBucketCount);
+        for (int tb = timeStart; tb < timeBucketCount; tb++) {
+            for (int lb = loadStart; lb < loadBucketCount; lb++) {
+                List<BackwardSplitLabel> bucket = buckets[current][phase][tb][lb];
+                if (bucket == null) {
+                    continue;
+                }
+                for (BackwardSplitLabel old : bucket) {
+                    if (dominatesBackwardSplit(old, candidate)) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    private void removeDominatedBackwardSplit(List<BackwardSplitLabel>[][][][] buckets, BackwardSplitLabel candidate,
+                                              int timeBucketCount, double timeBucketWidth,
+                                              int loadBucketCount, double loadBucketWidth) {
+        int current = candidate.current;
+        int phase = candidate.atPrime ? 1 : 0;
+        int timeLimit = timeBucketIndex(Math.max(0.0, data.deadline[0] - candidate.latestTime),
+                timeBucketWidth, timeBucketCount);
+        int loadLimit = loadBucketIndex(Math.max(0.0, data.truckCapacity - candidate.remainingLoad),
+                loadBucketWidth, loadBucketCount);
+        for (int tb = 0; tb <= timeLimit; tb++) {
+            for (int lb = 0; lb <= loadLimit; lb++) {
+                List<BackwardSplitLabel> bucket = buckets[current][phase][tb][lb];
+                if (bucket == null || bucket.isEmpty()) {
+                    continue;
+                }
+                int write = 0;
+                int size = bucket.size();
+                for (int read = 0; read < size; read++) {
+                    BackwardSplitLabel old = bucket.get(read);
+                    if (!dominatesBackwardSplit(candidate, old)) {
+                        bucket.set(write++, old);
+                    }
+                }
+                for (int i = size - 1; i >= write; i--) {
+                    bucket.remove(i);
+                }
+            }
+        }
+    }
+
+    private boolean dominatesBackwardSplit(BackwardSplitLabel a, BackwardSplitLabel b) {
+        if (a.current != b.current || a.atPrime != b.atPrime) {
+            return false;
+        }
+        if ((a.coveredMask & ~b.coveredMask) != 0L) {
+            return false;
+        }
+        if (a.remainingLoad + 1e-9 < b.remainingLoad) {
+            return false;
+        }
+        if (a.latestTime + 1e-9 < b.latestTime) {
+            return false;
+        }
+        if ((a.reachableTruckMask & b.reachableTruckMask) != b.reachableTruckMask) {
+            return false;
+        }
+        if ((a.reachableDroneMask & b.reachableDroneMask) != b.reachableDroneMask) {
+            return false;
+        }
+        return a.futureReducedCost <= b.futureReducedCost + 1e-9;
+    }
+
+    private List<BackwardSplitLabel> backwardSplitBucketList(List<BackwardSplitLabel>[][][][] buckets, int node,
+                                                             boolean atPrime, int timeBucketIdx, int loadBucketIdx) {
+        int phase = atPrime ? 1 : 0;
+        List<BackwardSplitLabel> bucket = buckets[node][phase][timeBucketIdx][loadBucketIdx];
+        if (bucket == null) {
+            bucket = new ArrayList<>();
+            buckets[node][phase][timeBucketIdx][loadBucketIdx] = bucket;
+        }
+        return bucket;
+    }
+
     private boolean isDominated(List<Label>[][] buckets, Label candidate,
                                 int bucketCount, double bucketWidth) {
         int current = candidate.current;
