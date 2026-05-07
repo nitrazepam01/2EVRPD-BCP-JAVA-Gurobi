@@ -580,19 +580,54 @@ final class SubsetRowCutSeparator {
         if (universe.length > 11) {
             return null;
         }
-        MemoryCandidate best = null;
-        long totalMasks = 1L << universe.length;
-        for (long mask = 0L; mask < totalMasks; mask++) {
+        for (int extraCount = 0; extraCount <= universe.length; extraCount++) {
+            MemoryCandidate bestAtCardinality = exactMemoryAtCardinality(values, chosen, weights, denominator,
+                    targetViolation, universe, extraCount);
+            if (bestAtCardinality != null) {
+                return bestAtCardinality;
+            }
+        }
+        return null;
+    }
+
+    private static MemoryCandidate exactMemoryAtCardinality(List<MasterProblem.SolutionValue> values,
+                                                            int[] chosen,
+                                                            int[] weights,
+                                                            int denominator,
+                                                            double targetViolation,
+                                                            int[] universe,
+                                                            int extraCount) {
+        MemoryCandidate[] best = new MemoryCandidate[1];
+        enumerateExactMemoryAtCardinality(values, chosen, weights, denominator, targetViolation,
+                universe, 0, extraCount, 0L, best);
+        return best[0];
+    }
+
+    private static void enumerateExactMemoryAtCardinality(List<MasterProblem.SolutionValue> values,
+                                                          int[] chosen,
+                                                          int[] weights,
+                                                          int denominator,
+                                                          double targetViolation,
+                                                          int[] universe,
+                                                          int start,
+                                                          int remaining,
+                                                          long mask,
+                                                          MemoryCandidate[] best) {
+        if (remaining == 0) {
             int[] memory = mergeSupportWithMaskedExtras(chosen, universe, mask);
             MemoryCandidate candidate = evaluateMemory(values, chosen, weights, denominator, memory);
             if (candidate.violation + 1e-9 < targetViolation) {
-                continue;
+                return;
             }
-            if (best == null || betterMemory(candidate, best, targetViolation)) {
-                best = candidate;
+            if (best[0] == null || candidate.violation > best[0].violation + 1e-9) {
+                best[0] = candidate;
             }
+            return;
         }
-        return best;
+        for (int idx = start; idx <= universe.length - remaining; idx++) {
+            enumerateExactMemoryAtCardinality(values, chosen, weights, denominator, targetViolation,
+                    universe, idx + 1, remaining - 1, mask | (1L << idx), best);
+        }
     }
 
     private static int[] exactMemoryUniverse(int[] chosen,
