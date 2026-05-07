@@ -417,7 +417,6 @@ final class PricingSolver {
                 tryServeSplit(label, DroneSchedule.EMPTY, d, queue, buckets,
                         bucketCount, bucketWidth, context, forbidden, stats);
                 if (d > 0) {
-                    int considered = 0;
                     List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStart(label.current, d);
                     int feasibleByStart = latestStartPrefix(launchSchedules, label.time);
                     for (int si = 0; si < feasibleByStart; si++) {
@@ -425,11 +424,6 @@ final class PricingSolver {
                         if ((label.coveredMask & schedule.customerMask) != 0L
                                 || forbidden.droneConflict(label.current, schedule.customerMask)) {
                             continue;
-                        }
-                        if (config.maxSchedulesPerExtension >= 0
-                                && considered++ >= config.maxSchedulesPerExtension) {
-                            stats.scheduleLimitHit = true;
-                            break;
                         }
                         tryServeSplit(label, schedule, d, queue, buckets,
                                 bucketCount, bucketWidth, context, forbidden, stats);
