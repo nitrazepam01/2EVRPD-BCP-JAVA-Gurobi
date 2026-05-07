@@ -834,12 +834,22 @@ final class PricingSolver {
             if (remainingLoad - schedule.demand < -1e-9) {
                 continue;
             }
-            if (latestTime < 0.0) {
+            double latestBeforePrev = backwardLatestTimeAfterService(launch, latestTime, schedule);
+            if (latestBeforePrev < data.truckTime[0][launch] - 1e-9) {
                 continue;
             }
             mask |= schedule.customerMask;
         }
         return mask;
+    }
+
+    private double backwardLatestTimeAfterService(int current, double latestTime, DroneSchedule schedule) {
+        double dwell = Math.max(data.truckService[current], schedule.makespan);
+        double adjusted = Math.min(latestTime - dwell, data.deadline[current]);
+        if (!schedule.isEmpty()) {
+            adjusted = Math.min(adjusted, schedule.latestStart);
+        }
+        return adjusted;
     }
 
     private void extendBackwardSplit(BackwardSplitLabel label, int d,
@@ -933,10 +943,7 @@ final class PricingSolver {
             return;
         }
         double dwell = Math.max(data.truckService[label.current], schedule.makespan);
-        double latestTime = Math.min(label.latestTime - dwell, data.deadline[label.current]);
-        if (!schedule.isEmpty()) {
-            latestTime = Math.min(latestTime, schedule.latestStart);
-        }
+        double latestTime = backwardLatestTimeAfterService(label.current, label.latestTime, schedule);
         if (latestTime < data.truckTime[0][label.current] - 1e-9) {
             return;
         }
