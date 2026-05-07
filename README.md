@@ -12,6 +12,7 @@ Implemented algorithmic components:
 - RCSP-style labeling pricing for route columns with truck duration and capacity resources.
 - Adapted rounded capacity cut separation from the paper.
 - Branch-cut-and-price tree with paper-style branching objects: vehicle count, drone count, per-drone-level truck count `u^d`, truck arcs, and drone dispatches.
+- Optional experimental split-node pricing path `--split-pricing`, which uses explicit `V / V'` service/drive phases to get closer to the paper's Section 5.1 pricing graph semantics.
 - Section 6 style restricted heuristic parameters: `--Dh`, `--wh`, `--kh`, `--ph`.
 - Diversified heuristic route pool, reachability-priority insertion routes, route-order local refinement, and optional incumbent local search.
 
@@ -118,6 +119,7 @@ Notes:
 - SPR pruning is enabled by default. It removes a drone schedule only when a faster replacement partial route is found under the paper-style `ms(s) + c_ij` comparison term, with the launch-point truck service time excluded from that comparison. The current mainline now uses exact mixed truck+drone SPR DP by default for masks up to 8 customers, a launch-schedule-plus-truck hybrid profile up to 12 customers, and only falls back to the older truck-only sufficient test beyond that.
 - Experimental alternate-SPR knobs are available for diagnostics. `--alt-spr-repair N` only tries incumbent repair with an alternate mixed-SPR threshold and does not affect pricing proof; `--alt-spr-init N` and `--alt-spr-pricing N` add alternate schedule columns for experiments and remain default off.
 - A smoothed-dual pricing pass is available with `--stabilization`; it is optional because the current Java implementation benchmarks better with the exact-dual staged pricing default on Cardiff25_01.
+- An experimental `--split-pricing` mode is now available. It keeps the current master and route output format, but pricing labels alternate explicitly between customer nodes `V` and their serviced copies `V'` instead of fully fusing “drive to next customer + service/launch there” into one transition. This is not yet the default mainline, but it is the current structural path toward a stricter reproduction of the paper's pricing graph.
 - Route construction now rejects invalid columns whose drone schedule launch is not on the truck path; this prevents route refinement and heuristic pools from injecting non-executable columns into the master.
 - A subset-row rank-one cut separator is available with `--r1c`. It separates odd customer sets up to `--sr-size` (default 5), with coefficients `floor(|route intersect S| / 2)` and RHS `floor(|S| / 2)`. This is still a compact subset of the paper's lm-R1C machinery, but it is stronger than the earlier triple-only separator.
 - The current `--r1c` path also tries a small library of weighted rank-one templates on customer sets of size up to 5. These are still robust `floor(sum rho_i h_i)` cuts, not the paper's full limited-memory R1C machinery, but they are stronger than pure `1/2` subset-row cuts.

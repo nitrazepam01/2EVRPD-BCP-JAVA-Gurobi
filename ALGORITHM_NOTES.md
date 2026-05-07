@@ -70,6 +70,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
 - `PricingSolver.java`
   - 对应论文 Section 5 的 RCSP pricing。
   - label 状态包括当前 truck node、时间、载重、覆盖集合、truck path、drone schedules、约化成本。
+  - 新增实验开关 `--split-pricing`：提供一条显式 `V / V'` 两相扩展路径。该路径把“truck arc 到客户”和“客户点 service / drone schedule arc”拆成两个 label transition，更贴近论文 5.1 的图定义。
   - 支持 forbidden truck arc / drone dispatch 预过滤；右分支 `>=` 约束保留在 master 中，并通过分支约束对偶进入 pricing，不能把每条新列都强制过滤为“必须包含该 arc”。
   - label 部分约化成本已纳入客户、ARCC、truck-arc branch、drone-dispatch branch 的对偶贡献，避免加割后用不一致 reduced cost 做支配。
   - 对当前 40 客户以内算例，label 覆盖集合使用 `long` 位掩码；`is covered`、集合并、支配中的子集判断分别用 `&`、`|`、`& ~` 完成，避免 `BitSet.clone()/andNot()` 的反复对象分配。
@@ -79,7 +80,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - pricing bucket 改成 `List<Label>[]` 数组，dominated label 删除改为手写写指针循环，避免 `HashMap` / `removeIf` 的额外分配和 lambda 开销。
   - drone schedule 的客户对偶项和 cut 交互项都在 `PricingContext` 中按 schedule 缓存，单轮 pricing 内同一个 schedule 只算一次。
   - drone schedule 额外维护按 `latestStart` 降序的视图，pricing 对每个 label 的 arrival time 先二分找到可启动前缀，再用 `customerMask` 做冲突检查，减少无效 schedule 扫描。
-  - 当前是手写 labeling，不是 BaPCod/bucket-arc elimination 的完整工业实现。
+  - 当前默认仍是手写 fused labeling，不是 BaPCod/bucket-arc elimination 的完整工业实现；`--split-pricing` 则是向论文图语义更靠近的一条实验路径。
 
 - `ColumnGeneration.java`, `DualValues.java`
   - 保留论文 Section 4.1 风格的三阶段 column generation 钩子；当前默认 stage caps 已对齐到论文的 `30/30/150`（`stage1=30`, `stage2=30`, final stage = `--cols`, 默认 `150`），也可以用 `--stage1-cols` / `--stage2-cols` 显式覆盖。

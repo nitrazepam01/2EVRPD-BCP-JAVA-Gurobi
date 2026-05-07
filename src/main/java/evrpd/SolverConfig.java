@@ -62,6 +62,7 @@ final class SolverConfig {
     boolean useDeepSolutionImprover = false;
     int solutionImproverEvalLimit = 20_000;
     boolean useDualStabilization = false;
+    boolean useSplitNodePricing = false;
     boolean exactMode = false;
     double dualStabilizationAlpha = 0.65;
     boolean printPricingStats = false;
@@ -149,6 +150,7 @@ final class SolverConfig {
         c.useDeepSolutionImprover = useDeepSolutionImprover;
         c.solutionImproverEvalLimit = solutionImproverEvalLimit;
         c.useDualStabilization = useDualStabilization;
+        c.useSplitNodePricing = useSplitNodePricing;
         c.exactMode = exactMode;
         c.dualStabilizationAlpha = dualStabilizationAlpha;
         c.printPricingStats = printPricingStats;

@@ -124,6 +124,8 @@ public final class Main {
                 c.useDualStabilization = true;
             } else if ("--no-stabilization".equals(a)) {
                 c.useDualStabilization = false;
+            } else if ("--split-pricing".equals(a)) {
+                c.useSplitNodePricing = true;
             } else if ("--stab-alpha".equals(a) && i + 1 < args.length) {
                 c.dualStabilizationAlpha = Double.parseDouble(args[++i]);
             } else if ("--pricing-stats".equals(a)) {
@@ -278,6 +280,7 @@ public final class Main {
         System.out.println("  --no-alt-spr-repair    disable alternate SPR incumbent repair");
         System.out.println("  --stabilization        enable optional smoothed-dual heuristic pricing");
         System.out.println("  --no-stabilization     disable smoothed-dual heuristic pricing");
+        System.out.println("  --split-pricing        use explicit V/V' split-node pricing graph (experimental)");
         System.out.println("  --stab-alpha A         smoothing weight on current duals, default 0.65");
         System.out.println("  --pricing-stats        print pricing label/candidate/proof statistics");
         System.out.println("  --mip-proof            enable Gurobi LP-relaxation proof fallback, default on");
