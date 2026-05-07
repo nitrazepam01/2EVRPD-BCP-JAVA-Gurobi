@@ -1027,6 +1027,10 @@ final class PricingSolver {
             if (forwardLabel.time > backward.latestTime + 1e-7) {
                 continue;
             }
+            double joinLoadLimit = backward.remainingLoad + data.demand[forwardLabel.current];
+            if (forwardLabel.load > joinLoadLimit + 1e-9) {
+                continue;
+            }
             RouteColumn joined = joinSplitLabels(forwardLabel, backward, d);
             if (joined == null) {
                 continue;
