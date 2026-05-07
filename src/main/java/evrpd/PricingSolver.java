@@ -897,7 +897,7 @@ final class PricingSolver {
                         label.depth + 1,
                         latestTime,
                         remainingLoad,
-                        prev == 0 ? 0.0 : data.truckService[prev],
+                        0.0,
                         label.customerDualCredit + (prev == 0 ? 0.0 : context.customerDual(prev)),
                         label.futureReducedCost + data.truckTime[prev][label.current] + context.truckArcTerm(prev, label.current),
                         0L,
