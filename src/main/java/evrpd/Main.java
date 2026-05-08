@@ -92,6 +92,14 @@ public final class Main {
             } else if ("--lm-r1c".equals(a)) {
                 c.useSubsetRowCuts = true;
                 c.useLimitedMemoryRankOne = true;
+            } else if ("--lm-r1c-full".equals(a)) {
+                c.useSubsetRowCuts = true;
+                c.useLimitedMemoryRankOne = true;
+                c.subsetRowSupportUniverseLimit = Math.max(c.subsetRowSupportUniverseLimit, 1024);
+                c.subsetRowSupportEnumerationLimit = Math.max(c.subsetRowSupportEnumerationLimit, 1_000_000);
+                c.subsetRowExactSupportUniverseSize = Math.max(c.subsetRowExactSupportUniverseSize, 20);
+                c.subsetRowRouteTopRoutes = Math.max(c.subsetRowRouteTopRoutes, 48);
+                c.subsetRowSupportNeighborhoodLimit = Math.max(c.subsetRowSupportNeighborhoodLimit, 48);
             } else if ("--sr-cuts".equals(a) && i + 1 < args.length) {
                 c.subsetRowMaxCutsPerRound = Integer.parseInt(args[++i]);
             } else if ("--sr-per-customer".equals(a) && i + 1 < args.length) {
@@ -102,6 +110,16 @@ public final class Main {
                 c.subsetRowMaxSetSize = Integer.parseInt(args[++i]);
             } else if ("--sr-min-viol".equals(a) && i + 1 < args.length) {
                 c.subsetRowViolationTolerance = Double.parseDouble(args[++i]);
+            } else if ("--sr-universes".equals(a) && i + 1 < args.length) {
+                c.subsetRowSupportUniverseLimit = Integer.parseInt(args[++i]);
+            } else if ("--sr-support-budget".equals(a) && i + 1 < args.length) {
+                c.subsetRowSupportEnumerationLimit = Integer.parseInt(args[++i]);
+            } else if ("--sr-max-denom".equals(a) && i + 1 < args.length) {
+                c.subsetRowMaxWeightDenominator = Integer.parseInt(args[++i]);
+            } else if ("--sr-weight-budget".equals(a) && i + 1 < args.length) {
+                c.subsetRowExactWeightAssignmentLimit = Long.parseLong(args[++i]);
+            } else if ("--sr-memory-exact-size".equals(a) && i + 1 < args.length) {
+                c.subsetRowExactMemoryUniverseSize = Integer.parseInt(args[++i]);
             } else if ("--spr".equals(a)) {
                 c.useSprPruning = true;
             } else if ("--no-spr".equals(a)) {
@@ -158,6 +176,11 @@ public final class Main {
                 c.maxSchedulesPerExtension = -1;
                 c.maxLabelsPerBucket = Integer.MAX_VALUE;
                 c.labelLimitPerPricing = Integer.MAX_VALUE;
+                c.subsetRowSupportUniverseLimit = Math.max(c.subsetRowSupportUniverseLimit, 1024);
+                c.subsetRowSupportEnumerationLimit = Math.max(c.subsetRowSupportEnumerationLimit, 1_000_000);
+                c.subsetRowExactSupportUniverseSize = Math.max(c.subsetRowExactSupportUniverseSize, 20);
+                c.subsetRowRouteTopRoutes = Math.max(c.subsetRowRouteTopRoutes, 48);
+                c.subsetRowSupportNeighborhoodLimit = Math.max(c.subsetRowSupportNeighborhoodLimit, 48);
                 c.columnsPerPricing = Integer.MAX_VALUE / 4;
                 c.pricingPoolMultiplier = 1;
                 c.maxCgIterations = Math.max(c.maxCgIterations, 2000);
@@ -270,11 +293,18 @@ public final class Main {
         System.out.println("  --arcc-rhs-q           use legacy RHS ceil(sum q_i / Q) for compatibility");
         System.out.println("  --r1c                  enable subset-row rank-one cuts");
         System.out.println("  --lm-r1c               enable limited-memory rank-one cut mode");
+        System.out.println("  --lm-r1c-full          enable unrestricted lm-R1C separation budgets");
         System.out.println("  --sr-cuts N            max subset-row cuts per round, default 30");
         System.out.println("  --sr-per-customer N    max subset-row cuts per customer per round, default unlimited");
         System.out.println("  --sr-total N           max total subset-row cuts at a node, default unlimited");
         System.out.println("  --sr-size N            max odd subset-row set size, default 5");
         System.out.println("  --sr-min-viol X        minimum subset-row violation, default 1e-5");
+        System.out.println("  --sr-universes N       lm-R1C support universe cap, <=0 unlimited");
+        System.out.println("  --sr-support-budget N  lm-R1C support enumeration budget, <=0 unlimited");
+        System.out.println("  --sr-max-denom N       lm-R1C max rank-one denominator, default 11");
+        System.out.println("  --sr-weight-budget N   exact weight-assignment budget, <=0 unlimited");
+        System.out.println("  --sr-memory-exact-size N");
+        System.out.println("                         cardinality exact memory search threshold, default 11");
         System.out.println("  --spr                  enable conservative SPR drone-schedule pruning");
         System.out.println("  --no-spr               disable conservative SPR drone-schedule pruning");
         System.out.println("  --spr-exact-customers N");

@@ -10,12 +10,6 @@ import java.util.List;
 import java.util.Set;
 
 final class SubsetRowCutSeparator {
-    private static final int MAX_SUPPORT_UNIVERSES = 128;
-    private static final int MAX_SUPPORT_ENUMERATIONS = 250_000;
-    private static final int EXACT_SUPPORT_UNIVERSE_SIZE = 16;
-    private static final int MAX_WEIGHT_DENOMINATOR = 11;
-    private static final long MAX_EXACT_WEIGHT_ASSIGNMENTS = 8_192L;
-
     private SubsetRowCutSeparator() {
     }
 
@@ -124,7 +118,7 @@ final class SubsetRowCutSeparator {
         }
         SupportSeparationContext context = buildSupportSeparationContext(data.n, values, minSize, maxSize, config);
         Set<Long> seenSupports = new HashSet<>();
-        int[] budget = new int[]{MAX_SUPPORT_ENUMERATIONS};
+        int[] budget = new int[]{separationBudget(config)};
         boolean added = false;
         for (SupportUniverse universe : context.universes) {
             if (budget[0] <= 0) {
@@ -142,7 +136,7 @@ final class SubsetRowCutSeparator {
         }
         if (!added && context.rankedCustomers.length >= minSize) {
             int fallbackSize = Math.min(context.rankedCustomers.length,
-                    Math.max(minSize, Math.min(data.n, EXACT_SUPPORT_UNIVERSE_SIZE)));
+                    Math.max(minSize, Math.min(data.n, exactSupportUniverseSize(data.n, config))));
             int[] fallback = Arrays.copyOf(context.rankedCustomers, fallbackSize);
             for (int size = minSize; size <= Math.min(maxSize, fallback.length); size++) {
                 int[] chosen = new int[size];
@@ -200,7 +194,7 @@ final class SubsetRowCutSeparator {
         List<SupportUniverse> universes = new ArrayList<>();
         Set<Long> seen = new HashSet<>();
         int globalLimit = Math.min(n, Math.max(Math.max(config.subsetRowGreedyTopCustomers, maxSize),
-                EXACT_SUPPORT_UNIVERSE_SIZE));
+                exactSupportUniverseSize(n, config)));
         addSupportUniverse(universes, seen, Arrays.copyOf(rankedCustomers, globalLimit),
                 customerScores, pairScores, minSize, "global-top");
 
@@ -208,8 +202,7 @@ final class SubsetRowCutSeparator {
         addSupportUniverse(universes, seen, Arrays.copyOf(rankedCustomers, activeLimit),
                 customerScores, pairScores, minSize, "global-active");
 
-        int topRoutes = Math.min(activeRoutes.size(),
-                Math.max(12, Math.min(24, config.subsetRowGreedyTopCustomers + 6)));
+        int topRoutes = Math.min(activeRoutes.size(), routeTopRoutes(activeRoutes.size(), config));
         List<int[]> routeSupports = new ArrayList<>();
         for (int i = 0; i < topRoutes; i++) {
             MasterProblem.SolutionValue sv = activeRoutes.get(i);
@@ -220,7 +213,7 @@ final class SubsetRowCutSeparator {
                 addSupportUniverse(universes, seen, span, customerScores, pairScores, minSize, "route-span");
             }
         }
-        int unionLimit = n;
+        int unionLimit = supportNeighborhoodLimit(n, config);
         for (int i = 0; i < routeSupports.size(); i++) {
             int[] left = routeSupports.get(i);
             for (int j = i + 1; j < routeSupports.size(); j++) {
@@ -240,8 +233,9 @@ final class SubsetRowCutSeparator {
             int cmp = Double.compare(b.score, a.score);
             return cmp != 0 ? cmp : Integer.compare(a.customers.length, b.customers.length);
         });
-        if (universes.size() > MAX_SUPPORT_UNIVERSES) {
-            universes = new ArrayList<>(universes.subList(0, MAX_SUPPORT_UNIVERSES));
+        int universeLimit = supportUniverseLimit(config);
+        if (universes.size() > universeLimit) {
+            universes = new ArrayList<>(universes.subList(0, universeLimit));
         }
         return new SupportSeparationContext(rankedCustomers, universes);
     }
@@ -395,6 +389,62 @@ final class SubsetRowCutSeparator {
         return ranked;
     }
 
+    private static int supportUniverseLimit(SolverConfig config) {
+        if (config.subsetRowSupportUniverseLimit <= 0) {
+            return Integer.MAX_VALUE;
+        }
+        return config.subsetRowSupportUniverseLimit;
+    }
+
+    private static int separationBudget(SolverConfig config) {
+        if (config.subsetRowSupportEnumerationLimit <= 0) {
+            return Integer.MAX_VALUE;
+        }
+        return config.subsetRowSupportEnumerationLimit;
+    }
+
+    private static int exactSupportUniverseSize(int n, SolverConfig config) {
+        if (config.subsetRowExactSupportUniverseSize <= 0) {
+            return n;
+        }
+        return Math.min(n, config.subsetRowExactSupportUniverseSize);
+    }
+
+    private static int exactMemoryUniverseSize(int n, SolverConfig config) {
+        if (config.subsetRowExactMemoryUniverseSize <= 0) {
+            return n;
+        }
+        return Math.min(n, config.subsetRowExactMemoryUniverseSize);
+    }
+
+    private static int routeTopRoutes(int activeRouteCount, SolverConfig config) {
+        if (config.subsetRowRouteTopRoutes <= 0) {
+            return activeRouteCount;
+        }
+        return Math.max(12, Math.min(activeRouteCount, config.subsetRowRouteTopRoutes));
+    }
+
+    private static int supportNeighborhoodLimit(int n, SolverConfig config) {
+        if (config.subsetRowSupportNeighborhoodLimit <= 0) {
+            return n;
+        }
+        return Math.min(n, config.subsetRowSupportNeighborhoodLimit);
+    }
+
+    private static int maxWeightDenominator(SolverConfig config) {
+        if (config.subsetRowMaxWeightDenominator <= 0) {
+            return Integer.MAX_VALUE;
+        }
+        return Math.max(2, config.subsetRowMaxWeightDenominator);
+    }
+
+    private static long exactWeightAssignmentLimit(SolverConfig config) {
+        if (config.subsetRowExactWeightAssignmentLimit <= 0L) {
+            return Long.MAX_VALUE;
+        }
+        return config.subsetRowExactWeightAssignmentLimit;
+    }
+
     private static boolean enumerateRouteSupportCandidates(InstanceData data,
                                                            List<MasterProblem.SolutionValue> values,
                                                            Set<String> existing,
@@ -461,8 +511,9 @@ final class SubsetRowCutSeparator {
                                                double tolerance,
                                                SolverConfig config) {
         Set<String> seenWeights = new HashSet<>();
-        for (int denominator = 3; denominator <= MAX_WEIGHT_DENOMINATOR; denominator++) {
-            if (exactWeightAssignmentsAllowed(support.length, denominator)) {
+        int maxDenominator = maxWeightDenominator(config);
+        for (int denominator = 3; denominator <= maxDenominator; denominator++) {
+            if (exactWeightAssignmentsAllowed(support.length, denominator, config)) {
                 int[] weights = new int[support.length];
                 enumerateSystematicWeightedAssignments(data, values, existing, candidates, support,
                         denominator, tolerance, config, weights, 0, seenWeights);
@@ -473,11 +524,17 @@ final class SubsetRowCutSeparator {
         }
     }
 
-    private static boolean exactWeightAssignmentsAllowed(int supportSize, int denominator) {
+    private static boolean exactWeightAssignmentsAllowed(int supportSize,
+                                                         int denominator,
+                                                         SolverConfig config) {
         long count = 1L;
+        long limit = exactWeightAssignmentLimit(config);
         for (int i = 0; i < supportSize; i++) {
+            if (count > limit / Math.max(1L, denominator - 1L)) {
+                return false;
+            }
             count *= (denominator - 1L);
-            if (count > MAX_EXACT_WEIGHT_ASSIGNMENTS) {
+            if (count > limit) {
                 return false;
             }
         }
@@ -1182,7 +1239,7 @@ final class SubsetRowCutSeparator {
         if (universe.length == 0) {
             return incumbent.violation + 1e-9 >= targetViolation ? incumbent : null;
         }
-        if (universe.length > 11) {
+        if (universe.length > exactMemoryUniverseSize(context.inCore.length - 1, config)) {
             return branchAndBoundMemory(values, chosen, weights, denominator,
                     targetViolation, universe, incumbent);
         }
