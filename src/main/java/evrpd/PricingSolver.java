@@ -1319,8 +1319,14 @@ final class PricingSolver {
         if (a == null || b == null) {
             return true;
         }
-        if (a.isEmpty() || b.isEmpty() || a.pathDurations.length != b.pathDurations.length) {
+        if (a.isEmpty() != b.isEmpty()) {
+            return false;
+        }
+        if (a.isEmpty()) {
             return true;
+        }
+        if (a.pathDurations.length != b.pathDurations.length) {
+            return false;
         }
         for (int i = 0; i < a.pathLatestStartsSorted.length; i++) {
             if (a.pathLatestStartsSorted[i] + 1e-9 < b.pathLatestStartsSorted[i]) {
