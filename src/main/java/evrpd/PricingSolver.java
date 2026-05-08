@@ -566,7 +566,7 @@ final class PricingSolver {
                                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                                 context, forbidden, reachability, stats, forwardStateLabels);
                         if (d > 0) {
-                            for (DroneSchedule schedule : scheduleProfile.forwardSchedules(label.current, label.time, label.load)) {
+                            for (DroneSchedule schedule : reachability.forwardSchedules(label.current, label.time, label.load)) {
                                 if ((label.coveredMask & schedule.customerMask) != 0L
                                         || forbidden.droneConflict(label.current, schedule.customerMask)) {
                                     continue;
@@ -1125,7 +1125,7 @@ final class PricingSolver {
                     timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                     context, forbidden, backwardStateLabels, reachability);
             if (d > 0) {
-                for (DroneSchedule schedule : scheduleProfile.backwardSchedules(label.current, label.latestTime, label.remainingLoad)) {
+                for (DroneSchedule schedule : reachability.backwardSchedules(label.current, label.latestTime, label.remainingLoad)) {
                     if ((label.coveredMask & schedule.customerMask) != 0L
                             || forbidden.droneConflict(label.current, schedule.customerMask)) {
                         continue;
@@ -2116,6 +2116,8 @@ final class PricingSolver {
         private final boolean[][][] vehicleSourcePrefix;
         private final int[][][][] forwardSuccessors;
         private final int[][][][] backwardPredecessors;
+        private final List<DroneSchedule>[][][] forwardLiveSchedules;
+        private final List<DroneSchedule>[][][] backwardLiveSchedules;
         private final int timeBucketCount;
         private final int loadBucketCount;
         private final double timeBucketWidth;
@@ -2136,6 +2138,8 @@ final class PricingSolver {
             this.vehicleSourcePrefix = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
             this.forwardSuccessors = new int[data.n + 1][timeBucketCount][loadBucketCount][];
             this.backwardPredecessors = new int[data.n + 1][timeBucketCount][loadBucketCount][];
+            this.forwardLiveSchedules = new List[data.n + 1][timeBucketCount][loadBucketCount];
+            this.backwardLiveSchedules = new List[data.n + 1][timeBucketCount][loadBucketCount];
             boolean changed = true;
             while (changed) {
                 changed = false;
@@ -2162,6 +2166,7 @@ final class PricingSolver {
             }
             buildSourceReach(d, context, scheduleProfile, forbidden);
             buildLiveArcProfiles(d, context, forbidden);
+            buildLiveScheduleProfiles(d, scheduleProfile, forbidden);
         }
 
         boolean live(int node, boolean atPrime, double time, double load) {
@@ -2186,6 +2191,20 @@ final class PricingSolver {
             int tb = timeBucketIndex(Math.max(0.0, data.deadline[0] - latestTime), timeBucketWidth, timeBucketCount);
             int lb = loadBucketIndex(Math.max(0.0, data.truckCapacity - remainingLoad), loadBucketWidth, loadBucketCount);
             return backwardPredecessors[node][tb][lb];
+        }
+
+        List<DroneSchedule> forwardSchedules(int node, double time, double load) {
+            int tb = timeBucketIndex(time, timeBucketWidth, timeBucketCount);
+            int lb = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
+            List<DroneSchedule> out = forwardLiveSchedules[node][tb][lb];
+            return out == null ? List.of() : out;
+        }
+
+        List<DroneSchedule> backwardSchedules(int node, double latestTime, double remainingLoad) {
+            int tb = timeBucketIndex(Math.max(0.0, data.deadline[0] - latestTime), timeBucketWidth, timeBucketCount);
+            int lb = loadBucketIndex(Math.max(0.0, data.truckCapacity - remainingLoad), loadBucketWidth, loadBucketCount);
+            List<DroneSchedule> out = backwardLiveSchedules[node][tb][lb];
+            return out == null ? List.of() : out;
         }
 
         private boolean primeCanReach(int node, double timeLower, double loadLower, int d,
@@ -2359,6 +2378,42 @@ final class PricingSolver {
             }
         }
 
+        private void buildLiveScheduleProfiles(int d, ScheduleBucketProfile scheduleProfile,
+                                               ForbiddenContext forbidden) {
+            for (int node = 1; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    double timeLower = tb * timeBucketWidth;
+                    double latestUpper = Math.max(0.0, data.deadline[0] - tb * timeBucketWidth);
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        double loadLower = lb * loadBucketWidth;
+                        double remainingUpper = Math.max(0.0, data.truckCapacity - lb * loadBucketWidth);
+                        List<DroneSchedule> forward = new ArrayList<>();
+                        for (DroneSchedule schedule : scheduleProfile.forwardSchedules(node, timeLower, loadLower)) {
+                            if (forbidden.droneConflict(node, schedule.customerMask)) {
+                                continue;
+                            }
+                            if (serviceCanReach(node, timeLower, loadLower, schedule, d)) {
+                                forward.add(schedule);
+                            }
+                        }
+                        forwardLiveSchedules[node][tb][lb] = forward;
+
+                        List<DroneSchedule> backward = new ArrayList<>();
+                        for (DroneSchedule schedule : scheduleProfile.backwardSchedules(node, latestUpper, remainingUpper)) {
+                            if (forbidden.droneConflict(node, schedule.customerMask)) {
+                                continue;
+                            }
+                            double nextRemaining = remainingUpper - schedule.demand;
+                            double nextLatest = backwardLatestTimeAfterService(node, latestUpper, schedule);
+                            if (reachableFromSource(node, false, nextLatest, nextRemaining)) {
+                                backward.add(schedule);
+                            }
+                        }
+                        backwardLiveSchedules[node][tb][lb] = backward;
+                    }
+                }
+            }
+        }
         private int[] buildForwardSuccessors(int node, double timeLower, double loadLower, int d,
                                              PricingContext context, ForbiddenContext forbidden) {
             int[] candidates = context.successors(node, timeLower, loadLower);
