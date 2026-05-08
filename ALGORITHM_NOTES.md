@@ -160,6 +160,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - `SolutionImprover` 提供 cross-route incumbent local search，默认仍关闭，可用 `--improve-solution` 打开；`--deep-improve-solution` 有预算保护。
   - 另有一个默认开启的轻量 route-elimination improver，会尝试把一条 incumbent 路线并入另一条路线，再重新优化合并后的客户集合；它不导入参考解，只用于改善当前可行解。
   - incumbent repair 使用整体 `--time` 派生的 wall-clock deadline；`--improve-solution` 模式额外预留长 route-optimizer 调用缓冲，避免修复阶段突破总时间。
+  - BCP node solve 现在会收到按全局剩余 `--time` 裁剪后的 config copy：node/pricing/proof/MIP-proof 时间预算都不会超过当前剩余全局时间；初始整数 RMP 和节点局部整数求解也做了同样的短时裁剪。短诊断运行证明不了就报告 `not proven`，不再把 `--node-time` / proof fallback 默认预算叠加成远超 `--time` 的运行。
   - 初始 incumbent 改进只更新上界，不再把改进器路线注入初始列池，避免在时间受限 CG 中扰动对偶路径并导致最终可行解变差。
 
 ## 参考实现使用情况

@@ -34,6 +34,7 @@ Objective: reproduce the algorithm in `bpc.pdf` as a Java + Gurobi implementatio
 | Route validity guard | `InitialColumns.makeRoute` rejects drone schedules whose launch is not on the truck path. | Done |
 | Incumbent route elimination | Default lightweight route-merging repair improves selected incumbent routes without importing reference solutions. | Done |
 | Incumbent repair time budget | Route-elimination and optional solution-improver calls share a wall-clock deadline derived from `--time`, with a reserve for long route-optimizer calls. | Done |
+| Global time-budget discipline | Initial integer RMP, BCP node CG, final proof pricing, LP-proof fallback, and node-local integer solves now clamp their local budgets to the remaining global `--time`, so short diagnostics return `not proven` instead of silently spending a much larger per-node/proof budget. | Done |
 
 ## Verified Commands
 

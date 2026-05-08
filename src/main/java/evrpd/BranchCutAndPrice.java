@@ -35,7 +35,7 @@ final class BranchCutAndPrice {
                 List.of(), 0, 0, false, "not solved");
 
         try (MasterProblem initialMaster = new MasterProblem(data, initialRoutes, List.of(), config)) {
-            MasterProblem.IntegerSolveResult ir = initialMaster.solveInteger(Math.min(20.0, config.timeLimitSeconds));
+            MasterProblem.IntegerSolveResult ir = initialMaster.solveInteger(initialIntegerTimeLimit(config));
             if (!Double.isInfinite(ir.objective)) {
                 long repairDeadline = incumbentRepairDeadline(start, config);
                 IncumbentCandidate candidate = improveIncumbent(data, schedules, config,
@@ -52,8 +52,12 @@ final class BranchCutAndPrice {
         }
 
         if (!config.useBranching) {
+            if (elapsed(start) >= config.timeLimitSeconds) {
+                return best.withNotProvenReason("overall time limit").withFinished(false);
+            }
+            SolverConfig rootConfig = nodeConfigWithinRemaining(config, start);
             ColumnGeneration.Result root = ColumnGeneration.solveNode(data, schedules, initialRoutes,
-                    List.of(), Set.of(), Set.of(), Set.of(), Set.of(), config);
+                    List.of(), Set.of(), Set.of(), Set.of(), Set.of(), rootConfig);
             boolean rootProven = false;
             if (root.lpBound != null) {
                 if (root.pricingProven) {
@@ -63,12 +67,14 @@ final class BranchCutAndPrice {
                     best = best.withNotProvenReason(root.notProvenReason);
                 }
                 best = best.withNodes(1);
-                MasterProblem.IntegerSolveResult ir = root.master.solveInteger(Math.max(1.0,
-                        config.timeLimitSeconds - elapsed(start)));
-                if (!Double.isInfinite(ir.objective)) {
-                    IncumbentCandidate candidate = improveIncumbent(data, schedules, config,
-                            ir.objective, ir.solution, incumbentRepairDeadline(start, config));
-                    best = best.withPrimal(candidate.objective, candidate.solution);
+                double remaining = config.timeLimitSeconds - elapsed(start);
+                if (remaining > 0.25) {
+                    MasterProblem.IntegerSolveResult ir = root.master.solveInteger(Math.max(0.1, remaining));
+                    if (!Double.isInfinite(ir.objective)) {
+                        IncumbentCandidate candidate = improveIncumbent(data, schedules, config,
+                                ir.objective, ir.solution, incumbentRepairDeadline(start, config));
+                        best = best.withPrimal(candidate.objective, candidate.solution);
+                    }
                 }
             }
             if (root.master != null) {
@@ -100,9 +106,10 @@ final class BranchCutAndPrice {
                 System.out.printf("%nBCP node %d depth=%d open=%d incumbent=%.4f%n",
                         processed, node.depth, queue.size(), best.primalBound);
             }
+            SolverConfig nodeConfig = nodeConfigWithinRemaining(config, start);
             ColumnGeneration.Result cg = ColumnGeneration.solveNode(data, schedules, node.initialRoutes,
                     node.constraints, node.forbiddenTruckArcs, node.forbiddenDroneDispatches,
-                    node.requiredTruckArcs, node.requiredDroneDispatches, config);
+                    node.requiredTruckArcs, node.requiredDroneDispatches, nodeConfig);
             if (cg.lpBound == null) {
                 cg.master.close();
                 continue;
@@ -116,12 +123,15 @@ final class BranchCutAndPrice {
                 cg.master.close();
                 continue;
             }
-            MasterProblem.IntegerSolveResult ir = cg.master.solveInteger(3.0);
-            if (!Double.isInfinite(ir.objective) && ir.objective < best.primalBound - 1e-7) {
-                IncumbentCandidate candidate = improveIncumbent(data, schedules, config,
-                        ir.objective, ir.solution, incumbentRepairDeadline(start, config));
-                best = best.withPrimal(candidate.objective, candidate.solution);
-                System.out.printf("  New incumbent %.4f at node %d%n", candidate.objective, processed);
+            double remainingForInteger = config.timeLimitSeconds - elapsed(start);
+            if (remainingForInteger > 0.25) {
+                MasterProblem.IntegerSolveResult ir = cg.master.solveInteger(Math.min(3.0, remainingForInteger));
+                if (!Double.isInfinite(ir.objective) && ir.objective < best.primalBound - 1e-7) {
+                    IncumbentCandidate candidate = improveIncumbent(data, schedules, config,
+                            ir.objective, ir.solution, incumbentRepairDeadline(start, config));
+                    best = best.withPrimal(candidate.objective, candidate.solution);
+                    System.out.printf("  New incumbent %.4f at node %d%n", candidate.objective, processed);
+                }
             }
             if (!cg.pricingProven) {
                 best = best.withNotProvenReason(cg.notProvenReason);
@@ -161,6 +171,28 @@ final class BranchCutAndPrice {
                     : "BCP proof aborted");
         }
         return best.withFinished(finished);
+    }
+
+    private static double initialIntegerTimeLimit(SolverConfig config) {
+        double cap = Math.min(20.0, config.timeLimitSeconds);
+        if (config.timeLimitSeconds <= 60.0) {
+            cap = Math.min(cap, Math.max(1.0, 0.25 * config.timeLimitSeconds));
+        }
+        return Math.max(0.1, cap);
+    }
+
+    private static SolverConfig nodeConfigWithinRemaining(SolverConfig config, long solveStart) {
+        double remaining = Math.max(0.1, config.timeLimitSeconds - elapsed(solveStart));
+        SolverConfig nodeConfig = config.copy();
+        nodeConfig.nodeTimeLimitSeconds = Math.max(0.1,
+                Math.min(config.nodeTimeLimitSeconds, remaining));
+        nodeConfig.pricingTimeLimitSeconds = Math.max(0.1,
+                Math.min(config.pricingTimeLimitSeconds, nodeConfig.nodeTimeLimitSeconds));
+        nodeConfig.mipProofTimeLimitSeconds = Math.max(0.1,
+                Math.min(config.mipProofTimeLimitSeconds, nodeConfig.nodeTimeLimitSeconds));
+        nodeConfig.finalProofReserveSeconds = Math.min(config.finalProofReserveSeconds,
+                Math.max(0.0, 0.25 * nodeConfig.nodeTimeLimitSeconds));
+        return nodeConfig;
     }
 
     private static BranchDecision chooseBranch(InstanceData data,
