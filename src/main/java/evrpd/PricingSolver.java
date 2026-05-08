@@ -894,6 +894,7 @@ final class PricingSolver {
                         latestTime,
                         remainingLoad,
                         0.0,
+                        0.0,
                         label.customerDualCredit + (prev == 0 ? 0.0 : context.customerDual(prev)),
                         label.futureReducedCost + data.truckTime[prev][label.current] + context.truckArcTerm(prev, label.current),
                         0L,
@@ -958,6 +959,7 @@ final class PricingSolver {
                 latestTime,
                 remainingLoad,
                 dwell,
+                data.truckService[label.current],
                 label.customerDualCredit + context.customerDual(label.current),
                 label.futureReducedCost + dwell - context.customerDual(label.current) + context.scheduleTerm(schedule),
                 reachableBackwardTruckMask(label.current, coveredMask, latestTime, remainingLoad, d, context),
@@ -1310,10 +1312,10 @@ final class PricingSolver {
         if (a.latestTime + 1e-9 < b.latestTime) {
             return false;
         }
-        if (a.serviceCarry > b.serviceCarry + 1e-9) {
+        if (a.adjustedVehicleReducedCost > b.adjustedVehicleReducedCost + 1e-9) {
             return false;
         }
-        if (!dominatesBackwardSchedulePaths(a.schedule, b.schedule)) {
+        if (!dominatesBackwardScheduleState(a, b)) {
             return false;
         }
         if ((a.reachableTruckMask & b.reachableTruckMask) != b.reachableTruckMask) {
@@ -1325,24 +1327,15 @@ final class PricingSolver {
         return a.futureReducedCost <= b.futureReducedCost + 1e-9;
     }
 
-    private static boolean dominatesBackwardSchedulePaths(DroneSchedule a, DroneSchedule b) {
-        if (a == null || b == null) {
-            return true;
-        }
-        if (a.isEmpty() != b.isEmpty()) {
+    private static boolean dominatesBackwardScheduleState(BackwardSplitLabel a, BackwardSplitLabel b) {
+        if (a.schedulePathLatestStartsSorted.length != b.schedulePathLatestStartsSorted.length) {
             return false;
         }
-        if (a.isEmpty()) {
-            return true;
-        }
-        if (a.pathDurations.length != b.pathDurations.length) {
-            return false;
-        }
-        for (int i = 0; i < a.pathLatestStartsSorted.length; i++) {
-            if (a.pathLatestStartsSorted[i] + 1e-9 < b.pathLatestStartsSorted[i]) {
+        for (int i = 0; i < a.schedulePathLatestStartsSorted.length; i++) {
+            if (a.schedulePathLatestStartsSorted[i] + 1e-9 < b.schedulePathLatestStartsSorted[i]) {
                 return false;
             }
-            if (a.pathDurationsSorted[i] > b.pathDurationsSorted[i] + 1e-9) {
+            if (a.adjustedDroneReducedCostsSorted[i] > b.adjustedDroneReducedCostsSorted[i] + 1e-9) {
                 return false;
             }
         }
@@ -1993,12 +1986,14 @@ final class PricingSolver {
         }
     }
 
-    // Backward split labels are not wired into pricing yet.
-    // They are the scalar-state counterpart of the forward split labels above and
-    // define the state shape for the next bidirectional refactor:
+    // Backward split labels mirror the split V/V' graph in reverse.
+    // The current state keeps the exact local schedule for the join node plus
+    // reduced-cost-adjusted path carries, so dominance can stay closer to the
+    // reference rho/C2-C1 comparisons without abandoning schedule batching.
     //   node in V  <-(reverse truck arc)-  node in V'
     //   node in V' <-(reverse service/schedule)- node in V
     private static final class BackwardSplitLabel {
+        private static final double[] EMPTY_DOUBLES = new double[0];
         final int current;
         final boolean atPrime;
         final long coveredMask;
@@ -2007,16 +2002,20 @@ final class PricingSolver {
         final int depth;
         final double latestTime;
         final double remainingLoad;
-        final double serviceCarry;
+        final double localDwell;
+        final double vehicleServiceTime;
         final double customerDualCredit;
         final double futureReducedCost;
+        final double adjustedVehicleReducedCost;
+        final double[] adjustedDroneReducedCostsSorted;
+        final double[] schedulePathLatestStartsSorted;
         final long reachableTruckMask;
         final long reachableDroneMask;
         boolean active = true;
 
         BackwardSplitLabel(int current, boolean atPrime, long coveredMask, BackwardSplitLabel parent,
                            DroneSchedule schedule, int depth, double latestTime, double remainingLoad,
-                           double serviceCarry, double customerDualCredit,
+                           double localDwell, double vehicleServiceTime, double customerDualCredit,
                            double futureReducedCost, long reachableTruckMask, long reachableDroneMask) {
             this.current = current;
             this.atPrime = atPrime;
@@ -2026,9 +2025,28 @@ final class PricingSolver {
             this.depth = depth;
             this.latestTime = latestTime;
             this.remainingLoad = remainingLoad;
-            this.serviceCarry = serviceCarry;
+            this.localDwell = localDwell;
+            this.vehicleServiceTime = vehicleServiceTime;
             this.customerDualCredit = customerDualCredit;
             this.futureReducedCost = futureReducedCost;
+            if (!atPrime && current != 0) {
+                double adjustedOffset = futureReducedCost - localDwell;
+                this.adjustedVehicleReducedCost = adjustedOffset + vehicleServiceTime;
+                if (schedule.isEmpty()) {
+                    this.adjustedDroneReducedCostsSorted = EMPTY_DOUBLES;
+                    this.schedulePathLatestStartsSorted = EMPTY_DOUBLES;
+                } else {
+                    this.adjustedDroneReducedCostsSorted = new double[schedule.pathDurationsSorted.length];
+                    for (int i = 0; i < schedule.pathDurationsSorted.length; i++) {
+                        this.adjustedDroneReducedCostsSorted[i] = adjustedOffset + schedule.pathDurationsSorted[i];
+                    }
+                    this.schedulePathLatestStartsSorted = schedule.pathLatestStartsSorted;
+                }
+            } else {
+                this.adjustedVehicleReducedCost = futureReducedCost;
+                this.adjustedDroneReducedCostsSorted = EMPTY_DOUBLES;
+                this.schedulePathLatestStartsSorted = EMPTY_DOUBLES;
+            }
             this.reachableTruckMask = reachableTruckMask;
             this.reachableDroneMask = reachableDroneMask;
         }
@@ -2043,6 +2061,7 @@ final class PricingSolver {
                     0,
                     data.deadline[0],
                     data.truckCapacity - d * data.droneEquipmentWeight,
+                    0.0,
                     0.0,
                     0.0,
                     0.0,

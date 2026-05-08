@@ -164,6 +164,8 @@ final class SubsetRowCutSeparator {
                         uniformWeights(support.length, 6), 7, tolerance, config);
                 tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                         uniformWeights(support.length, 7), 8, tolerance, config);
+                tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                        uniformWeights(support.length, 8), 9, tolerance, config);
                 for (int pivot = 0; pivot < support.length; pivot++) {
                     int[] mixedThirds = uniformWeights(support.length, 1);
                     mixedThirds[pivot] = 2;
@@ -194,6 +196,11 @@ final class SubsetRowCutSeparator {
                     mixedEighths[pivot] = 7;
                     tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                             mixedEighths, 8, tolerance, config);
+
+                    int[] mixedNinths = uniformWeights(support.length, 1);
+                    mixedNinths[pivot] = 8;
+                    tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                            mixedNinths, 9, tolerance, config);
                 }
                 for (int pivotA = 0; pivotA < support.length; pivotA++) {
                     for (int pivotB = pivotA + 1; pivotB < support.length; pivotB++) {
@@ -232,6 +239,12 @@ final class SubsetRowCutSeparator {
                         pairEighths[pivotB] = 7;
                         tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                                 pairEighths, 8, tolerance, config);
+
+                        int[] pairNinths = uniformWeights(support.length, 1);
+                        pairNinths[pivotA] = 8;
+                        pairNinths[pivotB] = 8;
+                        tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                                pairNinths, 9, tolerance, config);
                     }
                 }
             }
