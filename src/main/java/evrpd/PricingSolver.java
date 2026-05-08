@@ -298,35 +298,39 @@ final class PricingSolver {
                                      Set<String> forbiddenTruckArcs, Set<String> forbiddenDroneDispatches,
                                      Set<String> requiredTruckArcs, Set<String> requiredDroneDispatches,
                                      boolean proofMode) {
-        if (config.useSplitBidirectional) {
-            PricingResult bidirectional = priceSplitInternal(duals, master, existingSignatures,
+        if (config.exactMode || proofMode || !config.useSplitBidirectional) {
+            return splitForwardExact(duals, master, existingSignatures,
                     forbiddenTruckArcs, forbiddenDroneDispatches,
                     requiredTruckArcs, requiredDroneDispatches, proofMode);
-            if (!bidirectional.columns.isEmpty()) {
-                if (!proofMode && shouldRefineBidirectional(bidirectional)) {
-                    SolverConfig forwardOnly = config.copy();
-                    forwardOnly.useSplitBidirectional = false;
-                    PricingSolver fallback = new PricingSolver(data, schedules, forwardOnly);
-                    PricingResult forwardPass = fallback.priceSplitInternal(duals, master, existingSignatures,
-                            forbiddenTruckArcs, forbiddenDroneDispatches,
-                            requiredTruckArcs, requiredDroneDispatches, false);
-                    if (!forwardPass.columns.isEmpty()) {
-                        return mergeSelectedByReducedCost(master, duals, bidirectional, forwardPass);
-                    }
-                }
-                return bidirectional;
-            }
-            if (proofMode || bidirectional.provesNoNegativeColumns()) {
-                SolverConfig forwardOnly = config.copy();
-                forwardOnly.useSplitBidirectional = false;
-                PricingSolver fallback = new PricingSolver(data, schedules, forwardOnly);
-                return fallback.priceSplitInternal(duals, master, existingSignatures,
-                        forbiddenTruckArcs, forbiddenDroneDispatches,
-                        requiredTruckArcs, requiredDroneDispatches, proofMode);
-            }
-            return bidirectional;
         }
-        return priceSplitInternal(duals, master, existingSignatures,
+
+        PricingResult bidirectional = priceSplitInternal(duals, master, existingSignatures,
+                forbiddenTruckArcs, forbiddenDroneDispatches,
+                requiredTruckArcs, requiredDroneDispatches, false);
+        if (bidirectional.columns.isEmpty()) {
+            return splitForwardExact(duals, master, existingSignatures,
+                    forbiddenTruckArcs, forbiddenDroneDispatches,
+                    requiredTruckArcs, requiredDroneDispatches, false);
+        }
+        if (shouldRefineBidirectional(bidirectional)) {
+            PricingResult forwardPass = splitForwardExact(duals, master, existingSignatures,
+                    forbiddenTruckArcs, forbiddenDroneDispatches,
+                    requiredTruckArcs, requiredDroneDispatches, false);
+            if (!forwardPass.columns.isEmpty()) {
+                return mergeSelectedByReducedCost(master, duals, bidirectional, forwardPass);
+            }
+        }
+        return bidirectional;
+    }
+
+    private PricingResult splitForwardExact(DualValues duals, MasterProblem master, Set<String> existingSignatures,
+                                            Set<String> forbiddenTruckArcs, Set<String> forbiddenDroneDispatches,
+                                            Set<String> requiredTruckArcs, Set<String> requiredDroneDispatches,
+                                            boolean proofMode) {
+        SolverConfig forwardOnly = config.copy();
+        forwardOnly.useSplitBidirectional = false;
+        PricingSolver fallback = new PricingSolver(data, schedules, forwardOnly);
+        return fallback.priceSplitInternal(duals, master, existingSignatures,
                 forbiddenTruckArcs, forbiddenDroneDispatches,
                 requiredTruckArcs, requiredDroneDispatches, proofMode);
     }

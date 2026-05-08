@@ -148,8 +148,8 @@ public final class Main {
                 c.exactMode = true;
                 c.useSplitNodePricing = true;
                 c.useThreeStagePricing = false;
-                c.useInspectionPool = false;
-                c.useProofInspectionPool = false;
+                c.useInspectionPool = true;
+                c.useProofInspectionPool = true;
                 c.useDualStabilization = false;
                 c.useSprPruning = false;
                 c.useMipProofPricing = false;
