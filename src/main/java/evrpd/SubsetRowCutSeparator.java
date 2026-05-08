@@ -594,7 +594,10 @@ final class SubsetRowCutSeparator {
         if (universe.length > 11) {
             return null;
         }
-        for (int extraCount = 0; extraCount <= universe.length; extraCount++) {
+        int incumbentExtraCount = incumbent == null ? universe.length
+                : Math.max(0, incumbent.memory.length - chosen.length);
+        int extraLimit = Math.min(universe.length, incumbentExtraCount);
+        for (int extraCount = 0; extraCount <= extraLimit; extraCount++) {
             MemoryCandidate bestAtCardinality = exactMemoryAtCardinality(values, chosen, weights, denominator,
                     targetViolation, universe, extraCount);
             if (bestAtCardinality != null) {
