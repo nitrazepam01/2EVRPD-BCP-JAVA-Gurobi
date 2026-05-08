@@ -163,6 +163,9 @@ final class SubsetRowCutSeparator {
                 } else if (support.length == 6) {
                     enumerateExactWeightedAssignments(data, values, existing, candidates, support,
                             3, tolerance, config);
+                } else if (support.length == 7) {
+                    enumerateExactWeightedAssignments(data, values, existing, candidates, support,
+                            3, tolerance, config);
                 }
                 tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                         uniformWeights(support.length, 1), 3, tolerance, config);
