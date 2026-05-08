@@ -1093,6 +1093,9 @@ final class PricingSolver {
             if (forwardLabel.time > backward.latestTime + 1e-7) {
                 continue;
             }
+            if (!compatibleJoinReadyTimes(forwardLabel, backward)) {
+                continue;
+            }
             if (forwardLabel.atPrime && backward.atPrime
                     && !forwardLabel.schedule.isEmpty()
                     && !backward.schedule.isEmpty()) {
@@ -1298,6 +1301,18 @@ final class PricingSolver {
                 return false;
             }
             bi++;
+        }
+        return true;
+    }
+
+    private static boolean compatibleJoinReadyTimes(SplitLabel forwardLabel, BackwardSplitLabel backwardLabel) {
+        if (forwardLabel.droneReadyTimesSorted.length != backwardLabel.droneReadyTimesSorted.length) {
+            return false;
+        }
+        for (int i = 0; i < forwardLabel.droneReadyTimesSorted.length; i++) {
+            if (forwardLabel.droneReadyTimesSorted[i] > backwardLabel.droneReadyTimesSorted[i] + 1e-9) {
+                return false;
+            }
         }
         return true;
     }
