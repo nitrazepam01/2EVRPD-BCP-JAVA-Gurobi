@@ -144,11 +144,11 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
 - `BranchCutAndPrice.java`
   - 对应论文 Section 4.3。
   - 分支对象已扩展为：车辆数、无人机数、每个 drone level 的车辆数 `u^d`、truck arc、drone dispatch。
-  - 当前分支选择器使用三阶段 strong branching 近似：
-    - phase 1：结合历史分数与各类对象的 fractionality，平衡抽取候选；
+  - 当前分支选择器使用三阶段 strong branching：
+    - phase 1：结合每个分支对象 key 和每类分支策略的 pseudo-cost 历史、左右 gain 平衡项与 fractionality，平衡抽取候选；
     - phase 2：在继承父节点 route pool 和已有 cuts 的前提下，仅重解 restricted master，不做 column generation；
     - phase 3：对 phase 2 幸存候选做短时 heuristic CG 评估，且不生成新的 cuts；
-    - 最终以 product-rule 风格评分选分支对象。
+    - 最终以 product-rule 风格评分选分支对象，并把 phase 2/3 的左右子节点 bound gain 平滑回历史表。
   - truck arc branching 使用 reference 中的 directed `gamma_ij` 语义；master 分支系数、pricing 对偶项和 forbidden 预过滤都只作用于 `i -> j`。
   - 左分支 `arc <= 0` 通过 master 行和 pricing forbidden 预过滤同时生效；右分支 `arc >= 1` 只作为 master 行生效，pricing 仍允许生成不含该 arc 的其它路线列。
   - 子节点继承父节点 CG 已生成的 route pool 作为 warm start，对齐 reference 中 `existingRoutes = cgResult.solver.getRoutes()` 的处理。

@@ -5,6 +5,7 @@ import com.gurobi.gurobi.GRBException;
 
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -345,11 +346,11 @@ final class BranchCutAndPrice {
 
         List<BranchCandidate> historical = new ArrayList<>();
         for (BranchCandidate candidate : candidates) {
-            if (history.has(candidate.key)) {
+            if (history.has(candidate)) {
                 historical.add(candidate);
             }
         }
-        historical.sort((a, b) -> Double.compare(history.score(b.key), history.score(a.key)));
+        historical.sort((a, b) -> Double.compare(history.selectionScore(b), history.selectionScore(a)));
         int historySlots = Math.min(limit / 2, historical.size());
         for (int i = 0; i < historySlots; i++) {
             BranchCandidate candidate = historical.get(i);
@@ -366,7 +367,7 @@ final class BranchCutAndPrice {
             byStrategy.get(candidate.strategy).add(candidate);
         }
         for (List<BranchCandidate> group : byStrategy.values()) {
-            group.sort(Comparator.comparingDouble((BranchCandidate c) -> c.fractionality).reversed());
+            group.sort((a, b) -> Double.compare(history.selectionScore(b), history.selectionScore(a)));
         }
 
         boolean progress = true;
@@ -401,8 +402,7 @@ final class BranchCutAndPrice {
         Node right = candidate.decision.right(node, parentBound, currentRoutes);
         double leftBound = solveRestrictedMasterChild(data, left, currentCuts, currentSubsetCuts, config);
         double rightBound = solveRestrictedMasterChild(data, right, currentCuts, currentSubsetCuts, config);
-        candidate.phase2Score = productRule(parentBound, leftBound, rightBound);
-        candidate.phase2Tiebreak = branchGain(parentBound, leftBound) + branchGain(parentBound, rightBound);
+        candidate.recordPhase2(parentBound, leftBound, rightBound);
     }
 
     private static double solveRestrictedMasterChild(InstanceData data,
@@ -432,8 +432,7 @@ final class BranchCutAndPrice {
                 phase3Config);
         double rightBound = solveHeuristicCgChild(data, schedules, right, currentCuts, currentSubsetCuts,
                 phase3Config);
-        candidate.phase3Score = productRule(parentBound, leftBound, rightBound);
-        candidate.phase3Tiebreak = branchGain(parentBound, leftBound) + branchGain(parentBound, rightBound);
+        candidate.recordPhase3(parentBound, leftBound, rightBound);
     }
 
     private static double solveHeuristicCgChild(InstanceData data,
@@ -610,8 +609,12 @@ final class BranchCutAndPrice {
         final BranchDecision decision;
         double phase2Score = Double.NEGATIVE_INFINITY;
         double phase2Tiebreak = Double.NEGATIVE_INFINITY;
+        double phase2LeftGain = Double.NEGATIVE_INFINITY;
+        double phase2RightGain = Double.NEGATIVE_INFINITY;
         double phase3Score = Double.NEGATIVE_INFINITY;
         double phase3Tiebreak = Double.NEGATIVE_INFINITY;
+        double phase3LeftGain = Double.NEGATIVE_INFINITY;
+        double phase3RightGain = Double.NEGATIVE_INFINITY;
 
         BranchCandidate(String key, BranchStrategy strategy, double fractionality, BranchDecision decision) {
             this.key = key;
@@ -627,25 +630,98 @@ final class BranchCutAndPrice {
         double bestTiebreak() {
             return Double.isFinite(phase3Tiebreak) ? phase3Tiebreak : phase2Tiebreak;
         }
+
+        double bestLeftGain() {
+            return Double.isFinite(phase3LeftGain) ? phase3LeftGain : phase2LeftGain;
+        }
+
+        double bestRightGain() {
+            return Double.isFinite(phase3RightGain) ? phase3RightGain : phase2RightGain;
+        }
+
+        private void recordPhase2(double parentBound, double leftBound, double rightBound) {
+            phase2LeftGain = branchGain(parentBound, leftBound);
+            phase2RightGain = branchGain(parentBound, rightBound);
+            phase2Score = phase2LeftGain * phase2RightGain;
+            phase2Tiebreak = phase2LeftGain + phase2RightGain;
+        }
+
+        private void recordPhase3(double parentBound, double leftBound, double rightBound) {
+            phase3LeftGain = branchGain(parentBound, leftBound);
+            phase3RightGain = branchGain(parentBound, rightBound);
+            phase3Score = phase3LeftGain * phase3RightGain;
+            phase3Tiebreak = phase3LeftGain + phase3RightGain;
+        }
     }
 
     private static final class StrongBranchingState {
-        final Map<String, Double> historyScores = new HashMap<>();
+        final Map<String, HistoryEntry> keyHistory = new HashMap<>();
+        final EnumMap<BranchStrategy, HistoryEntry> strategyHistory = new EnumMap<>(BranchStrategy.class);
 
-        boolean has(String key) {
-            return historyScores.containsKey(key);
+        boolean has(BranchCandidate candidate) {
+            return keyHistory.containsKey(candidate.key) || strategyHistory.containsKey(candidate.strategy);
         }
 
-        double score(String key) {
-            return historyScores.getOrDefault(key, Double.NEGATIVE_INFINITY);
+        double selectionScore(BranchCandidate candidate) {
+            HistoryEntry keyEntry = keyHistory.get(candidate.key);
+            HistoryEntry strategyEntry = strategyHistory.get(candidate.strategy);
+            double historical = Double.NEGATIVE_INFINITY;
+            if (keyEntry != null) {
+                historical = keyEntry.selectionScore();
+            } else if (strategyEntry != null) {
+                historical = 0.75 * strategyEntry.selectionScore();
+            }
+            double fractionality = Math.max(1e-6, candidate.fractionality);
+            if (!Double.isFinite(historical) || historical <= 0.0) {
+                return fractionality;
+            }
+            return historical * (0.5 + fractionality) + 1e-3 * fractionality;
         }
 
         void record(BranchCandidate candidate) {
             double score = candidate.bestScore();
-            if (!Double.isFinite(score)) {
+            double leftGain = candidate.bestLeftGain();
+            double rightGain = candidate.bestRightGain();
+            if (!Double.isFinite(score) || !Double.isFinite(leftGain) || !Double.isFinite(rightGain)) {
                 return;
             }
-            historyScores.merge(candidate.key, score, Math::max);
+            keyHistory.computeIfAbsent(candidate.key, k -> new HistoryEntry())
+                    .record(score, leftGain, rightGain);
+            strategyHistory.computeIfAbsent(candidate.strategy, k -> new HistoryEntry())
+                    .record(score, leftGain, rightGain);
+        }
+    }
+
+    private static final class HistoryEntry {
+        int observations;
+        double averageScore;
+        double averageLeftGain;
+        double averageRightGain;
+        double lastScore;
+
+        void record(double score, double leftGain, double rightGain) {
+            double weight = observations == 0 ? 1.0 : 0.30;
+            averageScore = smooth(averageScore, score, weight, observations);
+            averageLeftGain = smooth(averageLeftGain, leftGain, weight, observations);
+            averageRightGain = smooth(averageRightGain, rightGain, weight, observations);
+            lastScore = score;
+            observations++;
+        }
+
+        double selectionScore() {
+            if (observations == 0) {
+                return Double.NEGATIVE_INFINITY;
+            }
+            double balancedGain = Math.min(averageLeftGain, averageRightGain)
+                    + 0.05 * (averageLeftGain + averageRightGain);
+            return 0.70 * averageScore + 0.20 * balancedGain + 0.10 * lastScore;
+        }
+
+        private static double smooth(double oldValue, double newValue, double weight, int observations) {
+            if (observations == 0 || !Double.isFinite(oldValue)) {
+                return newValue;
+            }
+            return weight * newValue + (1.0 - weight) * oldValue;
         }
     }
 
