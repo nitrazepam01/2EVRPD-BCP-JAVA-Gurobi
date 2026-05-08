@@ -486,7 +486,7 @@ final class PricingSolver {
                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth);
         ScheduleBucketProfile scheduleProfile = new ScheduleBucketProfile(d, timeBucketCount, timeBucketWidth,
                 loadBucketCount, loadBucketWidth, true);
-        SplitBucketReachability reachability = new SplitBucketReachability(d, context, scheduleProfile, forbidden);
+        SplitBucketReachability reachability = new SplitBucketReachability(d, context, scheduleProfile, forbidden, stats);
         SplitLabel root = SplitLabel.root(context, d);
         queue.add(root);
         splitBucketList(buckets, 0, true, 0, 0).add(root);
@@ -1854,6 +1854,9 @@ final class PricingSolver {
         int candidateRoutes;
         int selectedRoutes;
         int backwardLabelsProcessed;
+        int bucketArcIterations;
+        int bucketArcTruckPruned;
+        int bucketArcSchedulePruned;
         boolean interrupted;
         boolean labelLimitHit;
         boolean scheduleLimitHit;
@@ -1917,7 +1920,7 @@ final class PricingSolver {
 
         String summary() {
             return String.format(
-                    "labels=%d bwd=%d inactive=%d cand=%d selected=%d neg=%d dup=%d trim=%d schedCap=%s labelCap=%s neighCap=%s time=%s poolStop=%s proof=%s%s%s",
+                    "labels=%d bwd=%d inactive=%d cand=%d selected=%d neg=%d dup=%d trim=%d barc=%d/%d/%d schedCap=%s labelCap=%s neighCap=%s time=%s poolStop=%s proof=%s%s%s",
                     labelsProcessed,
                     backwardLabelsProcessed,
                     inactiveLabelsSkipped,
@@ -1926,6 +1929,9 @@ final class PricingSolver {
                     negativeRoutesSeen,
                     duplicateRoutesSkipped,
                     bucketTrimEvents,
+                    bucketArcIterations,
+                    bucketArcTruckPruned,
+                    bucketArcSchedulePruned,
                     scheduleLimitHit,
                     labelLimitHit,
                     neighborhoodTruncated,
@@ -2123,9 +2129,11 @@ final class PricingSolver {
         private final double timeBucketWidth;
         private final double loadBucketWidth;
 
+        @SuppressWarnings("unchecked")
         SplitBucketReachability(int d, PricingContext context,
                                 ScheduleBucketProfile scheduleProfile,
-                                ForbiddenContext forbidden) {
+                                ForbiddenContext forbidden,
+                                PricingStats stats) {
             this.timeBucketCount = Math.max(1, config.pricingTimeBuckets);
             this.loadBucketCount = Math.max(1, config.splitPricingLoadBuckets);
             this.timeBucketWidth = pricingTimeBucketWidth(timeBucketCount);
@@ -2140,39 +2148,21 @@ final class PricingSolver {
             this.backwardPredecessors = new int[data.n + 1][timeBucketCount][loadBucketCount][];
             this.forwardLiveSchedules = new List[data.n + 1][timeBucketCount][loadBucketCount];
             this.backwardLiveSchedules = new List[data.n + 1][timeBucketCount][loadBucketCount];
-            boolean changed = true;
-            while (changed) {
-                changed = false;
-                for (int tb = timeBucketCount - 1; tb >= 0; tb--) {
-                    double timeLower = tb * timeBucketWidth;
-                    for (int lb = loadBucketCount - 1; lb >= 0; lb--) {
-                        double loadLower = lb * loadBucketWidth;
-                        for (int node = 0; node <= data.n; node++) {
-                            if (!primeLive[node][tb][lb]
-                                    && primeCanReach(node, timeLower, loadLower, d, context, forbidden)) {
-                                primeLive[node][tb][lb] = true;
-                                changed = true;
-                            }
-                        }
-                        for (int node = 1; node <= data.n; node++) {
-                            if (!vehicleLive[node][tb][lb]
-                                    && vehicleCanReach(node, timeLower, loadLower, d, scheduleProfile, forbidden)) {
-                                vehicleLive[node][tb][lb] = true;
-                                changed = true;
-                            }
-                        }
-                    }
-                }
+
+            buildInitialForwardTruckArcProfiles(d, context, forbidden);
+            buildInitialForwardScheduleArcProfiles(scheduleProfile, forbidden);
+            int iterations = runBucketArcElimination(d, stats);
+            if (stats != null) {
+                stats.bucketArcIterations += iterations;
             }
-            buildSourceReach(d, context, scheduleProfile, forbidden);
-            buildLiveArcProfiles(d, context, forbidden);
-            buildLiveScheduleProfiles(d, scheduleProfile, forbidden);
+            buildBackwardArcProfiles(context, forbidden);
+            buildBackwardScheduleProfiles(scheduleProfile, forbidden);
         }
 
         boolean live(int node, boolean atPrime, double time, double load) {
             int tb = timeBucketIndex(time, timeBucketWidth, timeBucketCount);
             int lb = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
-            return atPrime ? primeLive[node][tb][lb] : vehicleLive[node][tb][lb];
+            return atPrime ? primeStateUsable(node, tb, lb) : vehicleStateUsable(node, tb, lb);
         }
 
         boolean reachableFromSource(int node, boolean atPrime, double latestTime, double remainingLoad) {
@@ -2184,13 +2174,15 @@ final class PricingSolver {
         int[] forwardSuccessors(int node, double time, double load) {
             int tb = timeBucketIndex(time, timeBucketWidth, timeBucketCount);
             int lb = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
-            return forwardSuccessors[node][tb][lb];
+            int[] out = forwardSuccessors[node][tb][lb];
+            return out == null ? new int[0] : out;
         }
 
         int[] backwardPredecessors(int node, double latestTime, double remainingLoad) {
             int tb = timeBucketIndex(Math.max(0.0, data.deadline[0] - latestTime), timeBucketWidth, timeBucketCount);
             int lb = loadBucketIndex(Math.max(0.0, data.truckCapacity - remainingLoad), loadBucketWidth, loadBucketCount);
-            return backwardPredecessors[node][tb][lb];
+            int[] out = backwardPredecessors[node][tb][lb];
+            return out == null ? new int[0] : out;
         }
 
         List<DroneSchedule> forwardSchedules(int node, double time, double load) {
@@ -2207,64 +2199,164 @@ final class PricingSolver {
             return out == null ? List.of() : out;
         }
 
-        private boolean primeCanReach(int node, double timeLower, double loadLower, int d,
-                                      PricingContext context, ForbiddenContext forbidden) {
+        private void buildInitialForwardTruckArcProfiles(int d, PricingContext context, ForbiddenContext forbidden) {
+            for (int node = 0; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    double timeLower = tb * timeBucketWidth;
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        double loadLower = lb * loadBucketWidth;
+                        int[] candidates = context.successors(node, timeLower, loadLower);
+                        int[] tmp = new int[candidates.length];
+                        int count = 0;
+                        for (int next : candidates) {
+                            if (forbidden.truck(node, next)) {
+                                continue;
+                            }
+                            if (truckTargetBucket(node, next, timeLower, loadLower, d) >= 0) {
+                                tmp[count++] = next;
+                            }
+                        }
+                        forwardSuccessors[node][tb][lb] = java.util.Arrays.copyOf(tmp, count);
+                    }
+                }
+            }
+        }
+
+        private void buildInitialForwardScheduleArcProfiles(ScheduleBucketProfile scheduleProfile,
+                                                            ForbiddenContext forbidden) {
+            for (int node = 0; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        forwardLiveSchedules[node][tb][lb] = List.of();
+                    }
+                }
+            }
+            for (int node = 1; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    double timeLower = tb * timeBucketWidth;
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        double loadLower = lb * loadBucketWidth;
+                        List<DroneSchedule> forward = new ArrayList<>();
+                        for (DroneSchedule schedule : scheduleProfile.forwardSchedules(node, timeLower, loadLower)) {
+                            if (forbidden.droneConflict(node, schedule.customerMask)) {
+                                continue;
+                            }
+                            if (serviceTargetBucket(node, timeLower, loadLower, schedule) >= 0) {
+                                forward.add(schedule);
+                            }
+                        }
+                        forwardLiveSchedules[node][tb][lb] = forward;
+                    }
+                }
+            }
+        }
+
+        private int runBucketArcElimination(int d, PricingStats stats) {
+            int iterations = 0;
+            boolean pruned;
+            do {
+                iterations++;
+                recomputeSinkReachabilityFromCurrentArcs(d);
+                recomputeSourceReachabilityFromCurrentArcs(d);
+                buildSourcePrefixes(primeSourceReach, primeSourcePrefix);
+                buildSourcePrefixes(vehicleSourceReach, vehicleSourcePrefix);
+                pruned = pruneCurrentBucketArcs(d, stats);
+            } while (pruned);
+            recomputeSinkReachabilityFromCurrentArcs(d);
+            recomputeSourceReachabilityFromCurrentArcs(d);
+            buildSourcePrefixes(primeSourceReach, primeSourcePrefix);
+            buildSourcePrefixes(vehicleSourceReach, vehicleSourcePrefix);
+            return iterations;
+        }
+
+        private void recomputeSinkReachabilityFromCurrentArcs(int d) {
+            clearBooleanCube(primeLive);
+            clearBooleanCube(vehicleLive);
+            boolean changed = true;
+            while (changed) {
+                changed = false;
+                for (int tb = timeBucketCount - 1; tb >= 0; tb--) {
+                    double timeLower = tb * timeBucketWidth;
+                    for (int lb = loadBucketCount - 1; lb >= 0; lb--) {
+                        double loadLower = lb * loadBucketWidth;
+                        for (int node = 0; node <= data.n; node++) {
+                            if (!primeLive[node][tb][lb]
+                                    && primeCanReachSinkFromCurrentArcs(node, tb, lb, timeLower, loadLower, d)) {
+                                primeLive[node][tb][lb] = true;
+                                changed = true;
+                            }
+                        }
+                        for (int node = 1; node <= data.n; node++) {
+                            if (!vehicleLive[node][tb][lb]
+                                    && vehicleCanReachSinkFromCurrentArcs(node, tb, lb, timeLower, loadLower)) {
+                                vehicleLive[node][tb][lb] = true;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private boolean primeCanReachSinkFromCurrentArcs(int node, int tb, int lb,
+                                                         double timeLower, double loadLower, int d) {
             if (node != 0 && timeLower + data.truckTime[node][0] <= data.deadline[0] + 1e-7) {
                 return true;
             }
-            for (int next : context.successors(node, timeLower, loadLower)) {
-                if (forbidden.truck(node, next)) {
+            int[] arcs = forwardSuccessors[node][tb][lb];
+            if (arcs == null) {
+                return false;
+            }
+            for (int next : arcs) {
+                int packed = truckTargetBucket(node, next, timeLower, loadLower, d);
+                if (packed < 0) {
                     continue;
                 }
-                double arrival = timeLower + data.truckTime[node][next];
-                double nextLoad = loadLower + data.demand[next];
-                if (node == 0) {
-                    nextLoad += d * data.droneEquipmentWeight;
-                }
-                if (live(next, false, arrival, nextLoad)) {
+                int ntb = packed >>> 16;
+                int nlb = packed & 0xffff;
+                if (vehicleLive[next][ntb][nlb]) {
                     return true;
                 }
             }
             return false;
         }
 
-        private boolean vehicleCanReach(int node, double timeLower, double loadLower, int d,
-                                        ScheduleBucketProfile scheduleProfile,
-                                        ForbiddenContext forbidden) {
-            if (serviceCanReach(node, timeLower, loadLower, DroneSchedule.EMPTY, d)) {
-                return true;
+        private boolean vehicleCanReachSinkFromCurrentArcs(int node, int tb, int lb,
+                                                           double timeLower, double loadLower) {
+            int emptyTarget = serviceTargetBucket(node, timeLower, loadLower, DroneSchedule.EMPTY);
+            if (emptyTarget >= 0) {
+                int ntb = emptyTarget >>> 16;
+                int nlb = emptyTarget & 0xffff;
+                if (primeLive[node][ntb][nlb]) {
+                    return true;
+                }
             }
-            for (DroneSchedule schedule : scheduleProfile.forwardSchedules(node, timeLower, loadLower)) {
-                if (forbidden.droneConflict(node, schedule.customerMask)) {
+            List<DroneSchedule> schedules = forwardLiveSchedules[node][tb][lb];
+            if (schedules == null || schedules.isEmpty()) {
+                return false;
+            }
+            for (DroneSchedule schedule : schedules) {
+                int packed = serviceTargetBucket(node, timeLower, loadLower, schedule);
+                if (packed < 0) {
                     continue;
                 }
-                if (serviceCanReach(node, timeLower, loadLower, schedule, d)) {
+                int ntb = packed >>> 16;
+                int nlb = packed & 0xffff;
+                if (primeLive[node][ntb][nlb]) {
                     return true;
                 }
             }
             return false;
         }
 
-        private boolean serviceCanReach(int node, double timeLower, double loadLower,
-                                        DroneSchedule schedule, int d) {
-            if (schedule.isEmpty()) {
-                double nextTime = timeLower + data.truckService[node];
-                return live(node, true, nextTime, loadLower);
+        private void recomputeSourceReachabilityFromCurrentArcs(int d) {
+            clearBooleanCube(primeSourceReach);
+            clearBooleanCube(vehicleSourceReach);
+            clearBooleanCube(primeSourcePrefix);
+            clearBooleanCube(vehicleSourcePrefix);
+            if (!primeLive[0][0][0]) {
+                return;
             }
-            if (timeLower > schedule.latestStart + 1e-7) {
-                return false;
-            }
-            double nextLoad = loadLower + schedule.demand;
-            if (nextLoad > data.truckCapacity + 1e-7) {
-                return false;
-            }
-            double nextTime = timeLower + Math.max(data.truckService[node], schedule.makespan);
-            return live(node, true, nextTime, nextLoad);
-        }
-
-        private void buildSourceReach(int d, PricingContext context,
-                                      ScheduleBucketProfile scheduleProfile,
-                                      ForbiddenContext forbidden) {
             primeSourceReach[0][0][0] = true;
             boolean changed = true;
             while (changed) {
@@ -2275,38 +2367,38 @@ final class PricingSolver {
                         double loadLower = lb * loadBucketWidth;
                         for (int node = 0; node <= data.n; node++) {
                             if (primeSourceReach[node][tb][lb]
-                                    && propagatePrimeSource(node, timeLower, loadLower, d, context, forbidden)) {
+                                    && primeLive[node][tb][lb]
+                                    && propagatePrimeSourceThroughCurrentArcs(node, tb, lb, timeLower, loadLower, d)) {
                                 changed = true;
                             }
                         }
                         for (int node = 1; node <= data.n; node++) {
                             if (vehicleSourceReach[node][tb][lb]
-                                    && propagateVehicleSource(node, timeLower, loadLower, d, scheduleProfile, forbidden)) {
+                                    && vehicleLive[node][tb][lb]
+                                    && propagateVehicleSourceThroughCurrentArcs(node, tb, lb, timeLower, loadLower)) {
                                 changed = true;
                             }
                         }
                     }
                 }
             }
-            buildSourcePrefixes(primeSourceReach, primeSourcePrefix);
-            buildSourcePrefixes(vehicleSourceReach, vehicleSourcePrefix);
         }
 
-        private boolean propagatePrimeSource(int node, double timeLower, double loadLower, int d,
-                                             PricingContext context, ForbiddenContext forbidden) {
+        private boolean propagatePrimeSourceThroughCurrentArcs(int node, int tb, int lb,
+                                                               double timeLower, double loadLower, int d) {
             boolean changed = false;
-            for (int next : context.successors(node, timeLower, loadLower)) {
-                if (forbidden.truck(node, next)) {
+            int[] arcs = forwardSuccessors[node][tb][lb];
+            if (arcs == null) {
+                return false;
+            }
+            for (int next : arcs) {
+                int packed = truckTargetBucket(node, next, timeLower, loadLower, d);
+                if (packed < 0) {
                     continue;
                 }
-                double arrival = timeLower + data.truckTime[node][next];
-                double nextLoad = loadLower + data.demand[next];
-                if (node == 0) {
-                    nextLoad += d * data.droneEquipmentWeight;
-                }
-                int ntb = timeBucketIndex(arrival, timeBucketWidth, timeBucketCount);
-                int nlb = loadBucketIndex(nextLoad, loadBucketWidth, loadBucketCount);
-                if (!vehicleSourceReach[next][ntb][nlb]) {
+                int ntb = packed >>> 16;
+                int nlb = packed & 0xffff;
+                if (vehicleLive[next][ntb][nlb] && !vehicleSourceReach[next][ntb][nlb]) {
                     vehicleSourceReach[next][ntb][nlb] = true;
                     changed = true;
                 }
@@ -2314,90 +2406,195 @@ final class PricingSolver {
             return changed;
         }
 
-        private boolean propagateVehicleSource(int node, double timeLower, double loadLower, int d,
-                                               ScheduleBucketProfile scheduleProfile,
-                                               ForbiddenContext forbidden) {
+        private boolean propagateVehicleSourceThroughCurrentArcs(int node, int tb, int lb,
+                                                                 double timeLower, double loadLower) {
             boolean changed = false;
-            changed |= markPrimeSource(node, timeLower + data.truckService[node], loadLower);
-            for (DroneSchedule schedule : scheduleProfile.forwardSchedules(node, timeLower, loadLower)) {
-                if (forbidden.droneConflict(node, schedule.customerMask)) {
+            int emptyTarget = serviceTargetBucket(node, timeLower, loadLower, DroneSchedule.EMPTY);
+            if (emptyTarget >= 0) {
+                int ntb = emptyTarget >>> 16;
+                int nlb = emptyTarget & 0xffff;
+                if (primeLive[node][ntb][nlb] && !primeSourceReach[node][ntb][nlb]) {
+                    primeSourceReach[node][ntb][nlb] = true;
+                    changed = true;
+                }
+            }
+            List<DroneSchedule> schedules = forwardLiveSchedules[node][tb][lb];
+            if (schedules == null || schedules.isEmpty()) {
+                return changed;
+            }
+            for (DroneSchedule schedule : schedules) {
+                int packed = serviceTargetBucket(node, timeLower, loadLower, schedule);
+                if (packed < 0) {
                     continue;
                 }
-                if (timeLower > schedule.latestStart + 1e-7) {
-                    continue;
+                int ntb = packed >>> 16;
+                int nlb = packed & 0xffff;
+                if (primeLive[node][ntb][nlb] && !primeSourceReach[node][ntb][nlb]) {
+                    primeSourceReach[node][ntb][nlb] = true;
+                    changed = true;
                 }
-                double nextLoad = loadLower + schedule.demand;
-                if (nextLoad > data.truckCapacity + 1e-7) {
-                    continue;
-                }
-                double nextTime = timeLower + Math.max(data.truckService[node], schedule.makespan);
-                changed |= markPrimeSource(node, nextTime, nextLoad);
             }
             return changed;
         }
 
-        private boolean markPrimeSource(int node, double time, double load) {
-            int ntb = timeBucketIndex(time, timeBucketWidth, timeBucketCount);
-            int nlb = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
-            if (!primeSourceReach[node][ntb][nlb]) {
-                primeSourceReach[node][ntb][nlb] = true;
-                return true;
-            }
-            return false;
-        }
-
-        private void buildSourcePrefixes(boolean[][][] base, boolean[][][] prefix) {
-            for (int node = 0; node <= data.n; node++) {
-                for (int tb = 0; tb < timeBucketCount; tb++) {
-                    for (int lb = 0; lb < loadBucketCount; lb++) {
-                        boolean value = base[node][tb][lb];
-                        if (tb > 0) {
-                            value |= prefix[node][tb - 1][lb];
-                        }
-                        if (lb > 0) {
-                            value |= prefix[node][tb][lb - 1];
-                        }
-                        prefix[node][tb][lb] = value;
-                    }
-                }
-            }
-        }
-
-        private void buildLiveArcProfiles(int d, PricingContext context, ForbiddenContext forbidden) {
+        private boolean pruneCurrentBucketArcs(int d, PricingStats stats) {
+            int truckPruned = 0;
+            int schedulePruned = 0;
             for (int node = 0; node <= data.n; node++) {
                 for (int tb = 0; tb < timeBucketCount; tb++) {
                     double timeLower = tb * timeBucketWidth;
-                    double latestUpper = Math.max(0.0, data.deadline[0] - tb * timeBucketWidth);
                     for (int lb = 0; lb < loadBucketCount; lb++) {
                         double loadLower = lb * loadBucketWidth;
-                        double remainingUpper = Math.max(0.0, data.truckCapacity - lb * loadBucketWidth);
-                        forwardSuccessors[node][tb][lb] = buildForwardSuccessors(node, timeLower, loadLower, d, context, forbidden);
-                        backwardPredecessors[node][tb][lb] = buildBackwardPredecessors(node, latestUpper, remainingUpper, context, forbidden);
+                        int[] arcs = forwardSuccessors[node][tb][lb];
+                        if (arcs != null && arcs.length > 0) {
+                            int write = 0;
+                            boolean tailUsable = primeStateUsable(node, tb, lb);
+                            for (int next : arcs) {
+                                if (tailUsable && truckArcTargetUsable(node, next, timeLower, loadLower, d)) {
+                                    arcs[write++] = next;
+                                }
+                            }
+                            if (write < arcs.length) {
+                                truckPruned += arcs.length - write;
+                                forwardSuccessors[node][tb][lb] = java.util.Arrays.copyOf(arcs, write);
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        private void buildLiveScheduleProfiles(int d, ScheduleBucketProfile scheduleProfile,
-                                               ForbiddenContext forbidden) {
             for (int node = 1; node <= data.n; node++) {
                 for (int tb = 0; tb < timeBucketCount; tb++) {
                     double timeLower = tb * timeBucketWidth;
-                    double latestUpper = Math.max(0.0, data.deadline[0] - tb * timeBucketWidth);
                     for (int lb = 0; lb < loadBucketCount; lb++) {
                         double loadLower = lb * loadBucketWidth;
-                        double remainingUpper = Math.max(0.0, data.truckCapacity - lb * loadBucketWidth);
-                        List<DroneSchedule> forward = new ArrayList<>();
-                        for (DroneSchedule schedule : scheduleProfile.forwardSchedules(node, timeLower, loadLower)) {
-                            if (forbidden.droneConflict(node, schedule.customerMask)) {
-                                continue;
-                            }
-                            if (serviceCanReach(node, timeLower, loadLower, schedule, d)) {
-                                forward.add(schedule);
+                        List<DroneSchedule> schedules = forwardLiveSchedules[node][tb][lb];
+                        if (schedules == null || schedules.isEmpty()) {
+                            continue;
+                        }
+                        int write = 0;
+                        int size = schedules.size();
+                        boolean tailUsable = vehicleStateUsable(node, tb, lb);
+                        for (int read = 0; read < size; read++) {
+                            DroneSchedule schedule = schedules.get(read);
+                            if (tailUsable && serviceArcTargetUsable(node, timeLower, loadLower, schedule)) {
+                                schedules.set(write++, schedule);
                             }
                         }
-                        forwardLiveSchedules[node][tb][lb] = forward;
+                        if (write < size) {
+                            schedulePruned += size - write;
+                            for (int i = size - 1; i >= write; i--) {
+                                schedules.remove(i);
+                            }
+                        }
+                    }
+                }
+            }
+            if (stats != null) {
+                stats.bucketArcTruckPruned += truckPruned;
+                stats.bucketArcSchedulePruned += schedulePruned;
+            }
+            return truckPruned > 0 || schedulePruned > 0;
+        }
 
+        private boolean truckArcTargetUsable(int node, int next, double timeLower, double loadLower, int d) {
+            int packed = truckTargetBucket(node, next, timeLower, loadLower, d);
+            if (packed < 0) {
+                return false;
+            }
+            int ntb = packed >>> 16;
+            int nlb = packed & 0xffff;
+            return vehicleStateUsable(next, ntb, nlb);
+        }
+
+        private boolean serviceArcTargetUsable(int node, double timeLower, double loadLower,
+                                               DroneSchedule schedule) {
+            int packed = serviceTargetBucket(node, timeLower, loadLower, schedule);
+            if (packed < 0) {
+                return false;
+            }
+            int ntb = packed >>> 16;
+            int nlb = packed & 0xffff;
+            return primeStateUsable(node, ntb, nlb);
+        }
+
+        private boolean primeStateUsable(int node, int tb, int lb) {
+            return primeLive[node][tb][lb] && primeSourcePrefix[node][tb][lb];
+        }
+
+        private boolean vehicleStateUsable(int node, int tb, int lb) {
+            return vehicleLive[node][tb][lb] && vehicleSourcePrefix[node][tb][lb];
+        }
+
+        private int truckTargetBucket(int node, int next, double timeLower, double loadLower, int d) {
+            double arrival = timeLower + data.truckTime[node][next];
+            if (arrival > data.deadline[next] + 1e-7) {
+                return -1;
+            }
+            double nextLoad = loadLower + data.demand[next];
+            if (node == 0) {
+                nextLoad += d * data.droneEquipmentWeight;
+            }
+            if (nextLoad > data.truckCapacity + 1e-7) {
+                return -1;
+            }
+            if (arrival + data.truckService[next] + data.truckTime[next][0] > data.deadline[0] + 1e-7) {
+                return -1;
+            }
+            int ntb = timeBucketIndex(arrival, timeBucketWidth, timeBucketCount);
+            int nlb = loadBucketIndex(nextLoad, loadBucketWidth, loadBucketCount);
+            return (ntb << 16) | nlb;
+        }
+
+        private int serviceTargetBucket(int node, double timeLower, double loadLower,
+                                        DroneSchedule schedule) {
+            if (node <= 0) {
+                return -1;
+            }
+            if (!schedule.isEmpty() && timeLower > schedule.latestStart + 1e-7) {
+                return -1;
+            }
+            double nextLoad = loadLower + schedule.demand;
+            if (nextLoad > data.truckCapacity + 1e-7) {
+                return -1;
+            }
+            double dwell = Math.max(data.truckService[node], schedule.makespan);
+            double nextTime = timeLower + dwell;
+            if (nextTime + data.truckTime[node][0] > data.deadline[0] + 1e-7) {
+                return -1;
+            }
+            int ntb = timeBucketIndex(nextTime, timeBucketWidth, timeBucketCount);
+            int nlb = loadBucketIndex(nextLoad, loadBucketWidth, loadBucketCount);
+            return (ntb << 16) | nlb;
+        }
+
+        private void buildBackwardArcProfiles(PricingContext context, ForbiddenContext forbidden) {
+            for (int node = 0; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    double latestUpper = Math.max(0.0, data.deadline[0] - tb * timeBucketWidth);
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        double remainingUpper = Math.max(0.0, data.truckCapacity - lb * loadBucketWidth);
+                        backwardPredecessors[node][tb][lb] =
+                                buildBackwardPredecessors(node, latestUpper, remainingUpper, context, forbidden);
+                    }
+                }
+            }
+        }
+
+        private void buildBackwardScheduleProfiles(ScheduleBucketProfile scheduleProfile,
+                                                   ForbiddenContext forbidden) {
+            for (int node = 0; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        backwardLiveSchedules[node][tb][lb] = List.of();
+                    }
+                }
+            }
+            for (int node = 1; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    double latestUpper = Math.max(0.0, data.deadline[0] - tb * timeBucketWidth);
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        double remainingUpper = Math.max(0.0, data.truckCapacity - lb * loadBucketWidth);
                         List<DroneSchedule> backward = new ArrayList<>();
                         for (DroneSchedule schedule : scheduleProfile.backwardSchedules(node, latestUpper, remainingUpper)) {
                             if (forbidden.droneConflict(node, schedule.customerMask)) {
@@ -2413,26 +2610,6 @@ final class PricingSolver {
                     }
                 }
             }
-        }
-        private int[] buildForwardSuccessors(int node, double timeLower, double loadLower, int d,
-                                             PricingContext context, ForbiddenContext forbidden) {
-            int[] candidates = context.successors(node, timeLower, loadLower);
-            int[] tmp = new int[candidates.length];
-            int count = 0;
-            for (int next : candidates) {
-                if (forbidden.truck(node, next)) {
-                    continue;
-                }
-                double arrival = timeLower + data.truckTime[node][next];
-                double nextLoad = loadLower + data.demand[next];
-                if (node == 0) {
-                    nextLoad += d * data.droneEquipmentWeight;
-                }
-                if (live(next, false, arrival, nextLoad)) {
-                    tmp[count++] = next;
-                }
-            }
-            return java.util.Arrays.copyOf(tmp, count);
         }
 
         private int[] buildBackwardPredecessors(int node, double latestUpper, double remainingUpper,
@@ -2452,6 +2629,32 @@ final class PricingSolver {
                 }
             }
             return java.util.Arrays.copyOf(tmp, count);
+        }
+
+        private void buildSourcePrefixes(boolean[][][] base, boolean[][][] prefix) {
+            clearBooleanCube(prefix);
+            for (int node = 0; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        boolean value = base[node][tb][lb];
+                        if (tb > 0) {
+                            value |= prefix[node][tb - 1][lb];
+                        }
+                        if (lb > 0) {
+                            value |= prefix[node][tb][lb - 1];
+                        }
+                        prefix[node][tb][lb] = value;
+                    }
+                }
+            }
+        }
+
+        private void clearBooleanCube(boolean[][][] values) {
+            for (int node = 0; node < values.length; node++) {
+                for (int tb = 0; tb < values[node].length; tb++) {
+                    java.util.Arrays.fill(values[node][tb], false);
+                }
+            }
         }
     }
 
