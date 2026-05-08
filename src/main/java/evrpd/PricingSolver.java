@@ -385,7 +385,7 @@ final class PricingSolver {
                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth);
         ScheduleBucketProfile scheduleProfile = new ScheduleBucketProfile(d, timeBucketCount, timeBucketWidth,
                 loadBucketCount, loadBucketWidth, true);
-        SplitLabel root = SplitLabel.root(context);
+        SplitLabel root = SplitLabel.root(context, d);
         queue.add(root);
         splitBucketList(buckets, 0, true, 0, 0).add(root);
         double halfTime = data.deadline[0] > 0.0 && data.deadline[0] < 1e8
@@ -544,7 +544,8 @@ final class PricingSolver {
                 + context.truckArcTerm(label.current, next);
         SplitLabel nextLabel = new SplitLabel(next, false, label.coveredMask, label, DroneSchedule.EMPTY,
                 arrival, load, rc, nextResidues,
-                0L, reachableDroneMask(next, label.coveredMask, arrival, load, d, scheduleProfile));
+                0L, reachableDroneMask(next, label.coveredMask, arrival, load, d, scheduleProfile),
+                readyTimesAfterArrival(arrival, d));
         if (isDominatedSplit(buckets, nextLabel, timeBucketCount, timeBucketWidth,
                 loadBucketCount, loadBucketWidth)) {
             stats.labelsDominatedOnInsert++;
@@ -607,7 +608,8 @@ final class PricingSolver {
                 previousCustomer, label.current, schedule, nextResidues);
         SplitLabel nextLabel = new SplitLabel(label.current, true, coveredMask, label, schedule,
                 time, load, rc, nextResidues,
-                reachableTruckMask(label.current, coveredMask, time, load, d, context), 0L);
+                reachableTruckMask(label.current, coveredMask, time, load, d, context), 0L,
+                readyTimesAfterService(label.time, schedule, d));
         if (isDominatedSplit(buckets, nextLabel, timeBucketCount, timeBucketWidth,
                 loadBucketCount, loadBucketWidth)) {
             stats.labelsDominatedOnInsert++;
@@ -699,6 +701,14 @@ final class PricingSolver {
         if (!dominatesSubsetRowStateSplit(a, b)) {
             return false;
         }
+        if (a.droneReadyTimesSorted.length != b.droneReadyTimesSorted.length) {
+            return false;
+        }
+        for (int i = 0; i < a.droneReadyTimesSorted.length; i++) {
+            if (a.droneReadyTimesSorted[i] > b.droneReadyTimesSorted[i] + 1e-9) {
+                return false;
+            }
+        }
         return a.time <= b.time + 1e-9 && a.load <= b.load + 1e-9
                 && a.reducedCostSoFar <= b.reducedCostSoFar + 1e-9;
     }
@@ -749,6 +759,29 @@ final class PricingSolver {
 
     private static int[] copyResidues(int[] residues) {
         return residues == null ? null : java.util.Arrays.copyOf(residues, residues.length);
+    }
+
+    private static double[] readyTimesAfterArrival(double arrival, int d) {
+        if (d <= 0) {
+            return new double[0];
+        }
+        double[] ready = new double[d];
+        java.util.Arrays.fill(ready, arrival);
+        return ready;
+    }
+
+    private static double[] readyTimesAfterService(double arrival, DroneSchedule schedule, int d) {
+        if (d <= 0) {
+            return new double[0];
+        }
+        double[] ready = new double[d];
+        int active = schedule == null ? 0 : Math.min(d, schedule.pathDurationsSorted.length);
+        int idle = d - active;
+        java.util.Arrays.fill(ready, 0, idle, arrival);
+        for (int i = 0; i < active; i++) {
+            ready[idle + i] = arrival + schedule.pathDurationsSorted[i];
+        }
+        return ready;
     }
 
     private long reachableTruckMask(int current, long coveredMask, double time, double load, int d,
@@ -1915,11 +1948,12 @@ final class PricingSolver {
         final int subsetRowResidueScore;
         final long reachableTruckMask;
         final long reachableDroneMask;
+        final double[] droneReadyTimesSorted;
         boolean active = true;
 
         SplitLabel(int current, boolean atPrime, long coveredMask, SplitLabel parent, DroneSchedule schedule,
                    double time, double load, double reducedCostSoFar, int[] subsetRowResidues,
-                   long reachableTruckMask, long reachableDroneMask) {
+                   long reachableTruckMask, long reachableDroneMask, double[] droneReadyTimesSorted) {
             this.current = current;
             this.atPrime = atPrime;
             this.coveredMask = coveredMask;
@@ -1937,9 +1971,11 @@ final class PricingSolver {
             this.subsetRowResidueScore = residueScore(subsetRowResidues);
             this.reachableTruckMask = reachableTruckMask;
             this.reachableDroneMask = reachableDroneMask;
+            this.droneReadyTimesSorted = droneReadyTimesSorted == null ? new double[0]
+                    : java.util.Arrays.copyOf(droneReadyTimesSorted, droneReadyTimesSorted.length);
         }
 
-        static SplitLabel root(PricingContext context) {
+        static SplitLabel root(PricingContext context, int d) {
             int[] residues = null;
             if (!context.subsetRowCuts.isEmpty()) {
                 residues = new int[context.subsetRowCuts.size()];
@@ -1948,7 +1984,7 @@ final class PricingSolver {
                 }
             }
             return new SplitLabel(0, true, 0L, null, DroneSchedule.EMPTY, 0.0, 0.0, 0.0, residues,
-                    0L, 0L);
+                    0L, 0L, readyTimesAfterArrival(0.0, d));
         }
 
         Label asBaseLabel() {
