@@ -75,6 +75,7 @@ final class SolverConfig {
     boolean useDualStabilization = true;
     boolean useSplitNodePricing = false;
     boolean useSplitBidirectional = false;
+    boolean useSlotBidirectionalPricing = false;
     boolean exactMode = false;
     double dualStabilizationAlpha = 0.65;
     double dualStabilizationMinAlpha = 0.35;
@@ -181,6 +182,7 @@ final class SolverConfig {
         c.useDualStabilization = useDualStabilization;
         c.useSplitNodePricing = useSplitNodePricing;
         c.useSplitBidirectional = useSplitBidirectional;
+        c.useSlotBidirectionalPricing = useSlotBidirectionalPricing;
         c.exactMode = exactMode;
         c.dualStabilizationAlpha = dualStabilizationAlpha;
         c.dualStabilizationMinAlpha = dualStabilizationMinAlpha;

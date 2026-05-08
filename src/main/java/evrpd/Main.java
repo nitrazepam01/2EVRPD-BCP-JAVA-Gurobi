@@ -156,6 +156,10 @@ public final class Main {
             } else if ("--split-bidirectional".equals(a)) {
                 c.useSplitNodePricing = true;
                 c.useSplitBidirectional = true;
+            } else if ("--slot-bidirectional".equals(a)) {
+                c.useSplitNodePricing = true;
+                c.useSplitBidirectional = true;
+                c.useSlotBidirectionalPricing = true;
             } else if ("--stab-alpha".equals(a) && i + 1 < args.length) {
                 c.dualStabilizationAlpha = Double.parseDouble(args[++i]);
             } else if ("--stab-min-alpha".equals(a) && i + 1 < args.length) {
@@ -340,6 +344,7 @@ public final class Main {
         System.out.println("  --no-stabilization     disable automatic smoothed-dual pricing");
         System.out.println("  --split-pricing        use explicit V/V' split-node pricing graph (experimental)");
         System.out.println("  --split-bidirectional  enable backward frontier expansion on split-pricing (experimental)");
+        System.out.println("  --slot-bidirectional   enable reference-style per-drone-slot bidirectional pre-pass");
         System.out.println("  --stab-alpha A         smoothing weight on current duals, default 0.65");
         System.out.println("  --stab-min-alpha A     lower automatic smoothing alpha, default 0.35");
         System.out.println("  --stab-max-alpha A     upper automatic smoothing alpha, default 0.95");

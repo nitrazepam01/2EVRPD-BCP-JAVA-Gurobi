@@ -304,17 +304,22 @@ final class PricingSolver {
                     requiredTruckArcs, requiredDroneDispatches, proofMode);
         }
 
-        PricingResult slotBidirectional = priceSlotBidirectional(duals, master, existingSignatures,
-                forbiddenTruckArcs, forbiddenDroneDispatches,
-                requiredTruckArcs, requiredDroneDispatches, false);
-        if (!slotBidirectional.columns.isEmpty() && !shouldRefineBidirectional(slotBidirectional)) {
-            return slotBidirectional;
+        PricingResult slotBidirectional = null;
+        if (config.useSlotBidirectionalPricing) {
+            slotBidirectional = priceSlotBidirectional(duals, master, existingSignatures,
+                    forbiddenTruckArcs, forbiddenDroneDispatches,
+                    requiredTruckArcs, requiredDroneDispatches, false);
+            if (!slotBidirectional.columns.isEmpty()
+                    && !slotBidirectional.interrupted
+                    && !shouldRefineBidirectional(slotBidirectional)) {
+                return slotBidirectional;
+            }
         }
 
         PricingResult bidirectional = priceSplitInternal(duals, master, existingSignatures,
                 forbiddenTruckArcs, forbiddenDroneDispatches,
                 requiredTruckArcs, requiredDroneDispatches, false);
-        if (!slotBidirectional.columns.isEmpty()) {
+        if (slotBidirectional != null && !slotBidirectional.columns.isEmpty()) {
             return mergeSelectedByReducedCost(master, duals, slotBidirectional, bidirectional);
         }
         if (bidirectional.columns.isEmpty()) {
@@ -382,14 +387,16 @@ final class PricingSolver {
         Set<String> generatedSignatures = new HashSet<>();
 
         boolean interrupted = false;
+        double slotTimeLimitSeconds = slotBidirectionalTimeLimitSeconds();
         for (int d = 0; d <= maxD; d++) {
-            if (elapsed(start) > config.pricingTimeLimitSeconds) {
+            if (elapsed(start) > slotTimeLimitSeconds) {
                 stats.timeInterrupted = true;
                 interrupted = true;
                 break;
             }
             boolean done = priceForDroneCountSlotBidirectional(d, duals, master, existingSignatures,
-                    start, candidatePool, forbidden, required, generatedSignatures, stats);
+                    start, slotTimeLimitSeconds, candidatePool, forbidden, required,
+                    generatedSignatures, stats);
             if (!done) {
                 interrupted = true;
                 break;
@@ -406,9 +413,16 @@ final class PricingSolver {
         return new PricingResult(selected, interrupted || stats.timeInterrupted, pool, stats);
     }
 
+    private double slotBidirectionalTimeLimitSeconds() {
+        double base = config.pricingTimeLimitSeconds > 0.0 ? config.pricingTimeLimitSeconds : 1.0;
+        double cap = data.n <= 15 ? 2.0 : 1.0;
+        return Math.max(0.1, Math.min(base, cap));
+    }
+
     private boolean priceForDroneCountSlotBidirectional(int d, DualValues duals, MasterProblem master,
                                                         Set<String> existingSignatures,
                                                         long pricingStart,
+                                                        double pricingTimeLimitSeconds,
                                                         CandidatePool candidatePool,
                                                         ForbiddenContext forbidden,
                                                         RequiredContext required,
@@ -446,7 +460,7 @@ final class PricingSolver {
         while ((!forwardQueue.isEmpty() || !backwardQueue.isEmpty())
                 && processed < config.labelLimitPerPricing) {
             if (!forwardQueue.isEmpty()) {
-                if (elapsed(pricingStart) > config.pricingTimeLimitSeconds) {
+                if (elapsed(pricingStart) > pricingTimeLimitSeconds) {
                     stats.timeInterrupted = true;
                     return false;
                 }
@@ -470,7 +484,7 @@ final class PricingSolver {
             }
 
             if (!backwardQueue.isEmpty() && processed < config.labelLimitPerPricing) {
-                if (elapsed(pricingStart) > config.pricingTimeLimitSeconds) {
+                if (elapsed(pricingStart) > pricingTimeLimitSeconds) {
                     stats.timeInterrupted = true;
                     return false;
                 }
