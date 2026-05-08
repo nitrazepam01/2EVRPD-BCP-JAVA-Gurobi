@@ -44,9 +44,10 @@ final class ColumnGeneration {
             signatures.add(route.signature);
         }
         Double lp = null;
-        DualValues stabilizationCenter = null;
+        StabilizationState stabilization = new StabilizationState(config);
         List<RouteColumn> inspectionPool = new ArrayList<>();
         PricingSolver.PricingStats previousPricingStats = null;
+        double previousLp = Double.NaN;
         for (int iter = 1; iter <= config.maxCgIterations; iter++) {
             if ((System.currentTimeMillis() - start) / 1000.0 > config.nodeTimeLimitSeconds) {
                 boolean integer = false;
@@ -77,7 +78,7 @@ final class ColumnGeneration {
                     System.out.printf("  Pricing stats iter %d: inspect add=%d pool=%d%n",
                             iter, inspectionColumns.size(), inspectionPool.size());
                 }
-                stabilizationCenter = duals;
+                stabilization.accept(duals);
                 previousPricingStats = null;
                 continue;
             }
@@ -115,6 +116,7 @@ final class ColumnGeneration {
                         : proofResult.stats.notProvenReasons();
                 return new Result(lp, master, integer, false, reason);
             }
+            stabilization.beginIteration(duals, lp, previousLp);
             boolean mipPrecheckOnly = false;
             PricingSolver.PricingResult pricingResult = runMipPrecheckPricing(data, scheduleEnumerator,
                     config, master, signatures, duals, previousPricingStats,
@@ -122,10 +124,10 @@ final class ColumnGeneration {
                     requiredTruckArcs, requiredDroneDispatches, start, iter);
             if (pricingResult == null) {
                 pricingResult = priceInStages(config, pricing, master, signatures,
-                        duals, stabilizationCenter, forbiddenTruckArcs, forbiddenDroneDispatches,
+                        duals, stabilization, forbiddenTruckArcs, forbiddenDroneDispatches,
                         requiredTruckArcs, requiredDroneDispatches, iter);
                 pricingResult = mergeAlternatePricing(config, alternatePricing, master, signatures,
-                        duals, stabilizationCenter, forbiddenTruckArcs, forbiddenDroneDispatches,
+                        duals, stabilization, forbiddenTruckArcs, forbiddenDroneDispatches,
                         requiredTruckArcs, requiredDroneDispatches, iter, pricingResult);
             } else {
                 mipPrecheckOnly = true;
@@ -133,9 +135,9 @@ final class ColumnGeneration {
             if (config.printPricingStats && pricingResult.stats != null) {
                 System.out.printf("  Pricing stats iter %d: %s%n", iter, pricingResult.stats.summary());
             }
-            stabilizationCenter = duals;
             List<RouteColumn> columns = pricingResult.columns;
             if (!columns.isEmpty()) {
+                stabilization.accept(duals);
                 List<RouteColumn> routesToAdd = enumeratedRoutesToAdd(config, pricingResult);
                 for (RouteColumn route : routesToAdd) {
                     signatures.add(route.signature);
@@ -161,6 +163,7 @@ final class ColumnGeneration {
                     }
                 }
                 previousPricingStats = pricingResult.stats;
+                previousLp = lp;
                 if (config.verbose && (iter <= 5 || iter % 10 == 0)) {
                     System.out.printf("  CG iter %d: lp=%.4f cols=%d add=%d cuts=%d%n",
                             iter, lp, master.routes().size(), routesToAdd.size(), master.cuts().size());
@@ -169,6 +172,7 @@ final class ColumnGeneration {
             }
             archiveInspectionPool(config, inspectionPool, pricingResult.pool, signatures);
             if (!pricingResult.provesNoNegativeColumns()) {
+                stabilization.reject(duals);
                 PricingSolver.PricingResult proofResult = runFinalProofPricing(data, scheduleEnumerator,
                         config, pricing, master, signatures, duals, inspectionPool,
                         forbiddenTruckArcs, forbiddenDroneDispatches,
@@ -185,6 +189,7 @@ final class ColumnGeneration {
                                 iter, lp, proofColumns.size(), master.cuts().size());
                     }
                     previousPricingStats = proofResult.stats;
+                    previousLp = lp;
                     continue;
                 }
                 archiveInspectionPool(config, inspectionPool, proofResult.pool, signatures);
@@ -198,11 +203,14 @@ final class ColumnGeneration {
                 pricingResult = proofResult;
             }
             previousPricingStats = pricingResult.stats;
+            stabilization.accept(duals);
             if (addCuts(data, master, config, iter, lp, allowCutGeneration)) {
+                previousLp = lp;
                 continue;
             }
             if (mipPrecheckOnly) {
                 previousPricingStats = null;
+                previousLp = lp;
                 continue;
             }
             boolean integer = master.isIntegerSolution();
@@ -504,19 +512,19 @@ final class ColumnGeneration {
             MasterProblem master,
             Set<String> signatures,
             DualValues duals,
-            DualValues stabilizationCenter,
+            StabilizationState stabilization,
             Set<String> forbiddenTruckArcs,
             Set<String> forbiddenDroneDispatches,
             Set<String> requiredTruckArcs,
             Set<String> requiredDroneDispatches,
             int iter) {
         if (config.exactMode || !config.useThreeStagePricing) {
-            return priceOnce(config, pricing, master, signatures, duals, stabilizationCenter,
+            return priceOnce(config, pricing, master, signatures, duals, stabilization,
                     forbiddenTruckArcs, forbiddenDroneDispatches, requiredTruckArcs, requiredDroneDispatches);
         }
         if (config.stagedPricingMinNeighborhoodForCaps > 0
                 && master.data.maxNeighborhood < config.stagedPricingMinNeighborhoodForCaps) {
-            return priceOnce(config, pricing, master, signatures, duals, stabilizationCenter,
+            return priceOnce(config, pricing, master, signatures, duals, stabilization,
                     forbiddenTruckArcs, forbiddenDroneDispatches, requiredTruckArcs, requiredDroneDispatches);
         }
         int originalColumns = config.columnsPerPricing;
@@ -530,7 +538,7 @@ final class ColumnGeneration {
             try {
                 config.columnsPerPricing = stageColumns;
                 PricingSolver.PricingResult heuristic = priceOnce(config, pricing, master, signatures,
-                        duals, stabilizationCenter, forbiddenTruckArcs, forbiddenDroneDispatches,
+                        duals, stabilization, forbiddenTruckArcs, forbiddenDroneDispatches,
                         requiredTruckArcs, requiredDroneDispatches);
                 if (!heuristic.columns.isEmpty()) {
                     return heuristic;
@@ -539,7 +547,7 @@ final class ColumnGeneration {
                 config.columnsPerPricing = originalColumns;
             }
         }
-        return priceOnce(config, pricing, master, signatures, duals, stabilizationCenter,
+        return priceOnce(config, pricing, master, signatures, duals, stabilization,
                 forbiddenTruckArcs, forbiddenDroneDispatches, requiredTruckArcs, requiredDroneDispatches);
     }
 
@@ -549,26 +557,29 @@ final class ColumnGeneration {
             MasterProblem master,
             Set<String> signatures,
             DualValues duals,
-            DualValues stabilizationCenter,
+            StabilizationState stabilization,
             Set<String> forbiddenTruckArcs,
             Set<String> forbiddenDroneDispatches,
             Set<String> requiredTruckArcs,
             Set<String> requiredDroneDispatches) {
-        if (config.useDualStabilization && stabilizationCenter != null) {
-            DualValues smoothed = DualValues.blend(duals, stabilizationCenter,
-                    config.dualStabilizationAlpha);
+        if (stabilization != null && stabilization.enabled()) {
+            DualValues smoothed = stabilization.smoothedDuals(duals);
             Set<String> trialSignatures = new HashSet<>(signatures);
             PricingSolver.PricingResult smoothedResult = pricing.price(smoothed, master, trialSignatures,
                     forbiddenTruckArcs, forbiddenDroneDispatches,
                     requiredTruckArcs, requiredDroneDispatches);
             List<ScoredRoute> accepted = new ArrayList<>();
+            Set<String> acceptedSignatures = new HashSet<>();
             for (RouteColumn route : smoothedResult.columns) {
                 double reducedCost = master.reducedCost(route, duals);
-                if (reducedCost < -1e-6 && signatures.add(route.signature)) {
+                if (reducedCost < -1e-6
+                        && !signatures.contains(route.signature)
+                        && acceptedSignatures.add(route.signature)) {
                     accepted.add(new ScoredRoute(route, reducedCost));
                 }
             }
             if (!accepted.isEmpty()) {
+                stabilization.recordSmoothedSuccess(duals);
                 accepted.sort(Comparator.comparingDouble(s -> s.reducedCost));
                 List<RouteColumn> routes = new ArrayList<>(accepted.size());
                 for (ScoredRoute candidate : accepted) {
@@ -582,10 +593,19 @@ final class ColumnGeneration {
                 return new PricingSolver.PricingResult(routes, smoothedResult.interrupted,
                         smoothedResult.pool, stats);
             }
+            stabilization.recordSmoothedFailure();
         }
-        return pricing.price(duals, master, signatures,
+        PricingSolver.PricingResult result = pricing.price(duals, master, signatures,
                 forbiddenTruckArcs, forbiddenDroneDispatches,
                 requiredTruckArcs, requiredDroneDispatches);
+        if (stabilization != null && stabilization.enabled()) {
+            if (result.columns.isEmpty()) {
+                stabilization.recordNoColumnResult(duals);
+            } else {
+                stabilization.recordRealSuccess(duals);
+            }
+        }
+        return result;
     }
 
     private static PricingSolver buildAlternatePricing(InstanceData data, SolverConfig config) {
@@ -608,7 +628,7 @@ final class ColumnGeneration {
             MasterProblem master,
             Set<String> signatures,
             DualValues duals,
-            DualValues stabilizationCenter,
+            StabilizationState stabilization,
             Set<String> forbiddenTruckArcs,
             Set<String> forbiddenDroneDispatches,
             Set<String> requiredTruckArcs,
@@ -623,7 +643,7 @@ final class ColumnGeneration {
             altSignatures.add(route.signature);
         }
         PricingSolver.PricingResult alternate = priceInStages(config, alternatePricing, master,
-                altSignatures, duals, stabilizationCenter, forbiddenTruckArcs,
+                altSignatures, duals, stabilization, forbiddenTruckArcs,
                 forbiddenDroneDispatches, requiredTruckArcs, requiredDroneDispatches, iter);
         if (alternate.columns.isEmpty() && alternate.pool.isEmpty()) {
             return primary;
@@ -737,6 +757,133 @@ final class ColumnGeneration {
         ScoredRoute(RouteColumn route, double reducedCost) {
             this.route = route;
             this.reducedCost = reducedCost;
+        }
+    }
+
+    private static final class StabilizationState {
+        private final SolverConfig config;
+        private DualValues center;
+        private double alpha;
+        private int consecutiveFailures;
+
+        StabilizationState(SolverConfig config) {
+            this.config = config;
+            this.alpha = clamp(config.dualStabilizationAlpha,
+                    config.dualStabilizationMinAlpha, config.dualStabilizationMaxAlpha);
+        }
+
+        boolean enabled() {
+            return config.useDualStabilization && !config.exactMode;
+        }
+
+        void beginIteration(DualValues duals, double lp, double previousLp) {
+            if (!enabled()) {
+                return;
+            }
+            ensureCenter(duals);
+            if (Double.isFinite(previousLp) && Double.isFinite(lp) && lp > previousLp + 1e-7) {
+                moveCenter(duals, config.dualStabilizationCenterWeight * 0.5);
+            }
+        }
+
+        DualValues smoothedDuals(DualValues current) {
+            if (!enabled()) {
+                return current;
+            }
+            ensureCenter(current);
+            return DualValues.blend(current, center, alpha);
+        }
+
+        void accept(DualValues duals) {
+            if (!enabled()) {
+                return;
+            }
+            ensureCenter(duals);
+            moveCenter(duals, config.dualStabilizationCenterWeight);
+            consecutiveFailures = 0;
+        }
+
+        void reject(DualValues duals) {
+            if (!enabled()) {
+                return;
+            }
+            ensureCenter(duals);
+            consecutiveFailures++;
+            increaseAlpha();
+        }
+
+        void recordSmoothedSuccess(DualValues duals) {
+            if (!enabled()) {
+                return;
+            }
+            ensureCenter(duals);
+            moveCenter(duals, config.dualStabilizationCenterWeight);
+            consecutiveFailures = 0;
+            decreaseAlpha();
+        }
+
+        void recordSmoothedFailure() {
+            if (!enabled()) {
+                return;
+            }
+            consecutiveFailures++;
+            increaseAlpha();
+        }
+
+        void recordNoColumnResult(DualValues duals) {
+            if (!enabled()) {
+                return;
+            }
+            ensureCenter(duals);
+            consecutiveFailures++;
+            increaseAlpha();
+        }
+
+        void recordRealSuccess(DualValues duals) {
+            if (!enabled()) {
+                return;
+            }
+            ensureCenter(duals);
+            moveCenter(duals, config.dualStabilizationCenterWeight * 0.5);
+            consecutiveFailures = 0;
+        }
+
+        private void ensureCenter(DualValues duals) {
+            if (center == null) {
+                center = duals;
+            }
+        }
+
+        private void moveCenter(DualValues duals, double weight) {
+            if (duals == null) {
+                return;
+            }
+            if (center == null) {
+                center = duals;
+                return;
+            }
+            double effectiveWeight = clamp(weight, 0.0, 1.0);
+            center = DualValues.blend(duals, center, effectiveWeight);
+        }
+
+        private void decreaseAlpha() {
+            alpha = clamp(alpha - Math.max(0.0, config.dualStabilizationAlphaStep),
+                    config.dualStabilizationMinAlpha, config.dualStabilizationMaxAlpha);
+        }
+
+        private void increaseAlpha() {
+            double multiplier = consecutiveFailures >= 2 ? 1.5 : 1.0;
+            alpha = clamp(alpha + multiplier * Math.max(0.0, config.dualStabilizationAlphaStep),
+                    config.dualStabilizationMinAlpha, config.dualStabilizationMaxAlpha);
+        }
+
+        private static double clamp(double value, double min, double max) {
+            double lo = Math.min(min, max);
+            double hi = Math.max(min, max);
+            if (Double.isNaN(value)) {
+                return hi;
+            }
+            return Math.max(lo, Math.min(hi, value));
         }
     }
 

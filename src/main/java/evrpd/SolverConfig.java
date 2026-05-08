@@ -8,7 +8,7 @@ final class SolverConfig {
     int maxBcpNodes = 500;
     int columnsPerPricing = 150;
     boolean useThreeStagePricing = true;
-    boolean useInspectionPool = false;
+    boolean useInspectionPool = true;
     int inspectionPoolLimit = 5000;
     int stage1Columns = 30;
     int stage2Columns = 30;
@@ -72,11 +72,15 @@ final class SolverConfig {
     boolean useSolutionImprover = false;
     boolean useDeepSolutionImprover = false;
     int solutionImproverEvalLimit = 20_000;
-    boolean useDualStabilization = false;
+    boolean useDualStabilization = true;
     boolean useSplitNodePricing = false;
     boolean useSplitBidirectional = false;
     boolean exactMode = false;
     double dualStabilizationAlpha = 0.65;
+    double dualStabilizationMinAlpha = 0.35;
+    double dualStabilizationMaxAlpha = 0.95;
+    double dualStabilizationAlphaStep = 0.08;
+    double dualStabilizationCenterWeight = 0.20;
     boolean printPricingStats = false;
     int sprExactCustomerLimit = 8;
     int sprHybridCustomerLimit = 12;
@@ -179,6 +183,10 @@ final class SolverConfig {
         c.useSplitBidirectional = useSplitBidirectional;
         c.exactMode = exactMode;
         c.dualStabilizationAlpha = dualStabilizationAlpha;
+        c.dualStabilizationMinAlpha = dualStabilizationMinAlpha;
+        c.dualStabilizationMaxAlpha = dualStabilizationMaxAlpha;
+        c.dualStabilizationAlphaStep = dualStabilizationAlphaStep;
+        c.dualStabilizationCenterWeight = dualStabilizationCenterWeight;
         c.printPricingStats = printPricingStats;
         c.sprExactCustomerLimit = sprExactCustomerLimit;
         c.sprHybridCustomerLimit = sprHybridCustomerLimit;

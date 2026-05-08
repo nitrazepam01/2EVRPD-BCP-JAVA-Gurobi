@@ -158,6 +158,14 @@ public final class Main {
                 c.useSplitBidirectional = true;
             } else if ("--stab-alpha".equals(a) && i + 1 < args.length) {
                 c.dualStabilizationAlpha = Double.parseDouble(args[++i]);
+            } else if ("--stab-min-alpha".equals(a) && i + 1 < args.length) {
+                c.dualStabilizationMinAlpha = Double.parseDouble(args[++i]);
+            } else if ("--stab-max-alpha".equals(a) && i + 1 < args.length) {
+                c.dualStabilizationMaxAlpha = Double.parseDouble(args[++i]);
+            } else if ("--stab-step".equals(a) && i + 1 < args.length) {
+                c.dualStabilizationAlphaStep = Double.parseDouble(args[++i]);
+            } else if ("--stab-center-weight".equals(a) && i + 1 < args.length) {
+                c.dualStabilizationCenterWeight = Double.parseDouble(args[++i]);
             } else if ("--pricing-stats".equals(a)) {
                 c.printPricingStats = true;
             } else if ("--mip-proof".equals(a)) {
@@ -328,11 +336,15 @@ public final class Main {
         System.out.println("  --no-alt-spr-pricing   disable alternate SPR regular pricing");
         System.out.println("  --alt-spr-repair N     run incumbent repair with alternate SPR threshold");
         System.out.println("  --no-alt-spr-repair    disable alternate SPR incumbent repair");
-        System.out.println("  --stabilization        enable optional smoothed-dual heuristic pricing");
-        System.out.println("  --no-stabilization     disable smoothed-dual heuristic pricing");
+        System.out.println("  --stabilization        enable automatic smoothed-dual pricing, default on");
+        System.out.println("  --no-stabilization     disable automatic smoothed-dual pricing");
         System.out.println("  --split-pricing        use explicit V/V' split-node pricing graph (experimental)");
         System.out.println("  --split-bidirectional  enable backward frontier expansion on split-pricing (experimental)");
         System.out.println("  --stab-alpha A         smoothing weight on current duals, default 0.65");
+        System.out.println("  --stab-min-alpha A     lower automatic smoothing alpha, default 0.35");
+        System.out.println("  --stab-max-alpha A     upper automatic smoothing alpha, default 0.95");
+        System.out.println("  --stab-step A          automatic smoothing alpha step, default 0.08");
+        System.out.println("  --stab-center-weight A center update weight on accepted/current duals, default 0.20");
         System.out.println("  --pricing-stats        print pricing label/candidate/proof statistics");
         System.out.println("  --mip-proof            enable Gurobi LP-relaxation proof fallback, default on");
         System.out.println("  --no-mip-proof         disable Gurobi proof fallback");
