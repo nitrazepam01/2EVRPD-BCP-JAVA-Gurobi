@@ -1215,9 +1215,8 @@ final class PricingSolver {
         for (int i = 0; i < forward.pathDurations.length; i++) {
             forwardReady[i] = forwardArrival + forward.pathDurations[i];
         }
-        double[] backwardLatest = java.util.Arrays.copyOf(backward.pathLatestStarts, backward.pathLatestStarts.length);
+        double[] backwardLatest = backward.pathLatestStartsSorted;
         java.util.Arrays.sort(forwardReady);
-        java.util.Arrays.sort(backwardLatest);
         int bi = 0;
         for (double ready : forwardReady) {
             while (bi < backwardLatest.length && backwardLatest[bi] + 1e-7 < ready) {
@@ -1323,19 +1322,11 @@ final class PricingSolver {
         if (a.isEmpty() || b.isEmpty() || a.pathDurations.length != b.pathDurations.length) {
             return true;
         }
-        double[] aLatest = java.util.Arrays.copyOf(a.pathLatestStarts, a.pathLatestStarts.length);
-        double[] bLatest = java.util.Arrays.copyOf(b.pathLatestStarts, b.pathLatestStarts.length);
-        double[] aDur = java.util.Arrays.copyOf(a.pathDurations, a.pathDurations.length);
-        double[] bDur = java.util.Arrays.copyOf(b.pathDurations, b.pathDurations.length);
-        java.util.Arrays.sort(aLatest);
-        java.util.Arrays.sort(bLatest);
-        java.util.Arrays.sort(aDur);
-        java.util.Arrays.sort(bDur);
-        for (int i = 0; i < aLatest.length; i++) {
-            if (aLatest[i] + 1e-9 < bLatest[i]) {
+        for (int i = 0; i < a.pathLatestStartsSorted.length; i++) {
+            if (a.pathLatestStartsSorted[i] + 1e-9 < b.pathLatestStartsSorted[i]) {
                 return false;
             }
-            if (aDur[i] > bDur[i] + 1e-9) {
+            if (a.pathDurationsSorted[i] > b.pathDurationsSorted[i] + 1e-9) {
                 return false;
             }
         }

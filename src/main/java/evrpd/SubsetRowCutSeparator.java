@@ -194,6 +194,18 @@ final class SubsetRowCutSeparator {
                         pairQuarters[pivotB] = 3;
                         tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                                 pairQuarters, 4, tolerance, config);
+
+                        int[] pairFifths = uniformWeights(support.length, 1);
+                        pairFifths[pivotA] = 4;
+                        pairFifths[pivotB] = 4;
+                        tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                                pairFifths, 5, tolerance, config);
+
+                        int[] pairSixths = uniformWeights(support.length, 1);
+                        pairSixths[pivotA] = 5;
+                        pairSixths[pivotB] = 5;
+                        tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                                pairSixths, 6, tolerance, config);
                     }
                 }
             }

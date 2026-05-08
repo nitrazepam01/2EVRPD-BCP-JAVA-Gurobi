@@ -19,6 +19,8 @@ final class DroneSchedule {
     final List<List<Integer>> dronePaths;
     final double[] pathDurations;
     final double[] pathLatestStarts;
+    final double[] pathDurationsSorted;
+    final double[] pathLatestStartsSorted;
 
     DroneSchedule(
             int launch,
@@ -52,6 +54,10 @@ final class DroneSchedule {
         this.dronePaths = Collections.unmodifiableList(copy);
         this.pathDurations = java.util.Arrays.copyOf(pathDurations, pathDurations.length);
         this.pathLatestStarts = java.util.Arrays.copyOf(pathLatestStarts, pathLatestStarts.length);
+        this.pathDurationsSorted = java.util.Arrays.copyOf(this.pathDurations, this.pathDurations.length);
+        this.pathLatestStartsSorted = java.util.Arrays.copyOf(this.pathLatestStarts, this.pathLatestStarts.length);
+        java.util.Arrays.sort(this.pathDurationsSorted);
+        java.util.Arrays.sort(this.pathLatestStartsSorted);
     }
 
     boolean isEmpty() {
