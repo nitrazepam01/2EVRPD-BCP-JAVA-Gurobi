@@ -547,12 +547,9 @@ final class PricingSolver {
 
                     if (label.atPrime) {
                         if (!(config.useSplitBidirectional && forwardCutoff(label) >= halfTime - 1e-9)) {
-                            for (int next : context.successors(label.current, label.time, label.load)) {
+                            for (int next : reachability.forwardSuccessors(label.current, label.time, label.load)) {
                                 long nextBit = customerBit(next);
                                 if ((label.coveredMask & nextBit) != 0L) {
-                                    continue;
-                                }
-                                if (forbidden.truck(label.current, next)) {
                                     continue;
                                 }
                                 double arrival = label.time + data.truckTime[label.current][next];
@@ -1076,15 +1073,12 @@ final class PricingSolver {
                                      ScheduleBucketProfile scheduleProfile,
                                      SplitBucketReachability reachability) {
         if (!label.atPrime) {
-            for (int prev : context.predecessors(label.current, label.latestTime, label.remainingLoad)) {
+            for (int prev : reachability.backwardPredecessors(label.current, label.latestTime, label.remainingLoad)) {
                 if (prev == label.current) {
                     continue;
                 }
                 long bit = prev == 0 ? 0L : customerBit(prev);
                 if (bit != 0L && (label.coveredMask & bit) != 0L) {
-                    continue;
-                }
-                if (forbidden.truck(prev, label.current)) {
                     continue;
                 }
                 double demandPrev = prev == 0 ? 0.0 : data.demand[prev];
@@ -2120,6 +2114,8 @@ final class PricingSolver {
         private final boolean[][][] vehicleSourceReach;
         private final boolean[][][] primeSourcePrefix;
         private final boolean[][][] vehicleSourcePrefix;
+        private final int[][][][] forwardSuccessors;
+        private final int[][][][] backwardPredecessors;
         private final int timeBucketCount;
         private final int loadBucketCount;
         private final double timeBucketWidth;
@@ -2138,6 +2134,8 @@ final class PricingSolver {
             this.vehicleSourceReach = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
             this.primeSourcePrefix = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
             this.vehicleSourcePrefix = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
+            this.forwardSuccessors = new int[data.n + 1][timeBucketCount][loadBucketCount][];
+            this.backwardPredecessors = new int[data.n + 1][timeBucketCount][loadBucketCount][];
             boolean changed = true;
             while (changed) {
                 changed = false;
@@ -2163,6 +2161,7 @@ final class PricingSolver {
                 }
             }
             buildSourceReach(d, context, scheduleProfile, forbidden);
+            buildLiveArcProfiles(d, context, forbidden);
         }
 
         boolean live(int node, boolean atPrime, double time, double load) {
@@ -2175,6 +2174,18 @@ final class PricingSolver {
             int tb = timeBucketIndex(Math.max(0.0, latestTime), timeBucketWidth, timeBucketCount);
             int lb = loadBucketIndex(Math.max(0.0, remainingLoad), loadBucketWidth, loadBucketCount);
             return atPrime ? primeSourcePrefix[node][tb][lb] : vehicleSourcePrefix[node][tb][lb];
+        }
+
+        int[] forwardSuccessors(int node, double time, double load) {
+            int tb = timeBucketIndex(time, timeBucketWidth, timeBucketCount);
+            int lb = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
+            return forwardSuccessors[node][tb][lb];
+        }
+
+        int[] backwardPredecessors(int node, double latestTime, double remainingLoad) {
+            int tb = timeBucketIndex(Math.max(0.0, data.deadline[0] - latestTime), timeBucketWidth, timeBucketCount);
+            int lb = loadBucketIndex(Math.max(0.0, data.truckCapacity - remainingLoad), loadBucketWidth, loadBucketCount);
+            return backwardPredecessors[node][tb][lb];
         }
 
         private boolean primeCanReach(int node, double timeLower, double loadLower, int d,
@@ -2331,6 +2342,61 @@ final class PricingSolver {
                     }
                 }
             }
+        }
+
+        private void buildLiveArcProfiles(int d, PricingContext context, ForbiddenContext forbidden) {
+            for (int node = 0; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    double timeLower = tb * timeBucketWidth;
+                    double latestUpper = Math.max(0.0, data.deadline[0] - tb * timeBucketWidth);
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        double loadLower = lb * loadBucketWidth;
+                        double remainingUpper = Math.max(0.0, data.truckCapacity - lb * loadBucketWidth);
+                        forwardSuccessors[node][tb][lb] = buildForwardSuccessors(node, timeLower, loadLower, d, context, forbidden);
+                        backwardPredecessors[node][tb][lb] = buildBackwardPredecessors(node, latestUpper, remainingUpper, context, forbidden);
+                    }
+                }
+            }
+        }
+
+        private int[] buildForwardSuccessors(int node, double timeLower, double loadLower, int d,
+                                             PricingContext context, ForbiddenContext forbidden) {
+            int[] candidates = context.successors(node, timeLower, loadLower);
+            int[] tmp = new int[candidates.length];
+            int count = 0;
+            for (int next : candidates) {
+                if (forbidden.truck(node, next)) {
+                    continue;
+                }
+                double arrival = timeLower + data.truckTime[node][next];
+                double nextLoad = loadLower + data.demand[next];
+                if (node == 0) {
+                    nextLoad += d * data.droneEquipmentWeight;
+                }
+                if (live(next, false, arrival, nextLoad)) {
+                    tmp[count++] = next;
+                }
+            }
+            return java.util.Arrays.copyOf(tmp, count);
+        }
+
+        private int[] buildBackwardPredecessors(int node, double latestUpper, double remainingUpper,
+                                                PricingContext context, ForbiddenContext forbidden) {
+            int[] candidates = context.predecessors(node, latestUpper, remainingUpper);
+            int[] tmp = new int[candidates.length];
+            int count = 0;
+            for (int prev : candidates) {
+                if (forbidden.truck(prev, node)) {
+                    continue;
+                }
+                double truckDemand = prev == 0 ? 0.0 : data.demand[prev];
+                double departPrev = latestUpper - data.truckTime[prev][node];
+                double remaining = remainingUpper - truckDemand;
+                if (reachableFromSource(prev, true, departPrev, remaining)) {
+                    tmp[count++] = prev;
+                }
+            }
+            return java.util.Arrays.copyOf(tmp, count);
         }
     }
 
