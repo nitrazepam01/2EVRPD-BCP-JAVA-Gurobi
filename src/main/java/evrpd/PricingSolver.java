@@ -492,10 +492,12 @@ final class PricingSolver {
                 if (backward != null && backward.active) {
                     processed++;
                     stats.backwardLabelsProcessed++;
-                    if (backwardCutoff(backward) > halfTime + 1e-9) {
+                    if (reachability.reachableFromSource(backward.current, backward.atPrime,
+                            backward.latestTime, backward.remainingLoad)
+                            && backwardCutoff(backward) > halfTime + 1e-9) {
                         extendBackwardSplit(backward, d, backwardQueue, backwardBuckets,
                                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                                context, forbidden, backwardStateLabels, scheduleProfile);
+                                context, forbidden, backwardStateLabels, scheduleProfile, reachability);
                     }
                 }
             }
@@ -895,7 +897,8 @@ final class PricingSolver {
     }
 
     private long reachableBackwardTruckMask(int current, long coveredMask, double latestTime, double remainingLoad,
-                                            int d, PricingContext context) {
+                                            int d, PricingContext context,
+                                            SplitBucketReachability reachability) {
         long mask = 0L;
         for (int prev : context.predecessors(current, latestTime, remainingLoad)) {
             long bit = customerBit(prev);
@@ -919,6 +922,9 @@ final class PricingSolver {
                     continue;
                 }
             }
+            if (!reachability.reachableFromSource(prev, true, departPrev, remainingLoad - truckDemand)) {
+                continue;
+            }
             mask |= bit;
         }
         return mask;
@@ -926,16 +932,22 @@ final class PricingSolver {
 
     private long reachableBackwardDroneMask(int launch, long coveredMask, double latestTime, double remainingLoad,
                                             int d, ScheduleBucketProfile scheduleProfile,
-                                            ForbiddenContext forbidden) {
+                                            ForbiddenContext forbidden,
+                                            SplitBucketReachability reachability) {
         if (launch <= 0 || d <= 0) {
             return 0L;
-        }
-        if (!forbidden.hasDrone()) {
-            return scheduleProfile.backwardMaskUnion(launch, latestTime, remainingLoad) & ~coveredMask;
         }
         long mask = 0L;
         for (DroneSchedule schedule : scheduleProfile.backwardSchedules(launch, latestTime, remainingLoad)) {
             if ((coveredMask & schedule.customerMask) != 0L) {
+                continue;
+            }
+            if (forbidden.droneConflict(launch, schedule.customerMask)) {
+                continue;
+            }
+            double nextRemaining = remainingLoad - schedule.demand;
+            double nextLatest = backwardLatestTimeAfterService(launch, latestTime, schedule);
+            if (!reachability.reachableFromSource(launch, false, nextLatest, nextRemaining)) {
                 continue;
             }
             mask |= schedule.customerMask;
@@ -960,7 +972,8 @@ final class PricingSolver {
                                      PricingContext context,
                                      ForbiddenContext forbidden,
                                      List<BackwardSplitLabel>[][] backwardStateLabels,
-                                     ScheduleBucketProfile scheduleProfile) {
+                                     ScheduleBucketProfile scheduleProfile,
+                                     SplitBucketReachability reachability) {
         if (!label.atPrime) {
             for (int prev : context.predecessors(label.current, label.latestTime, label.remainingLoad)) {
                 if (prev == label.current) {
@@ -989,6 +1002,9 @@ final class PricingSolver {
                         continue;
                     }
                 }
+                if (!reachability.reachableFromSource(prev, true, latestTime, remainingLoad)) {
+                    continue;
+                }
                 BackwardSplitLabel next = new BackwardSplitLabel(
                         prev,
                         true,
@@ -1004,7 +1020,7 @@ final class PricingSolver {
                         label.customerDualCredit + (prev == 0 ? 0.0 : context.customerDual(prev)),
                         label.futureReducedCost + data.truckTime[prev][label.current] + context.truckArcTerm(prev, label.current),
                         0L,
-                        reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d, scheduleProfile, forbidden)
+                        reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d, scheduleProfile, forbidden, reachability)
                 );
                 insertBackwardSplit(next, queue, buckets, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                         backwardStateLabels);
@@ -1012,7 +1028,7 @@ final class PricingSolver {
         } else {
             extendBackwardService(label, DroneSchedule.EMPTY, d, queue, buckets,
                     timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                    context, forbidden, backwardStateLabels);
+                    context, forbidden, backwardStateLabels, reachability);
             if (d > 0) {
                 for (DroneSchedule schedule : scheduleProfile.backwardSchedules(label.current, label.latestTime, label.remainingLoad)) {
                     if ((label.coveredMask & schedule.customerMask) != 0L
@@ -1021,7 +1037,7 @@ final class PricingSolver {
                     }
                     extendBackwardService(label, schedule, d, queue, buckets,
                             timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                            context, forbidden, backwardStateLabels);
+                            context, forbidden, backwardStateLabels, reachability);
                 }
             }
         }
@@ -1034,7 +1050,8 @@ final class PricingSolver {
                                        int loadBucketCount, double loadBucketWidth,
                                        PricingContext context,
                                        ForbiddenContext forbidden,
-                                       List<BackwardSplitLabel>[][] backwardStateLabels) {
+                                       List<BackwardSplitLabel>[][] backwardStateLabels,
+                                       SplitBucketReachability reachability) {
         if (!schedule.isEmpty() && forbidden.droneConflict(label.current, schedule.customerMask)) {
             return;
         }
@@ -1048,6 +1065,9 @@ final class PricingSolver {
         double dwell = Math.max(data.truckService[label.current], schedule.makespan);
         double latestTime = backwardLatestTimeAfterService(label.current, label.latestTime, schedule);
         if (latestTime < data.truckTime[0][label.current] - 1e-9) {
+            return;
+        }
+        if (!reachability.reachableFromSource(label.current, false, latestTime, remainingLoad)) {
             return;
         }
         long coveredMask = label.coveredMask | customerBit(label.current);
@@ -1069,7 +1089,7 @@ final class PricingSolver {
                 d,
                 label.customerDualCredit + context.customerDual(label.current),
                 label.futureReducedCost + dwell - context.customerDual(label.current) + context.scheduleTerm(schedule),
-                reachableBackwardTruckMask(label.current, coveredMask, latestTime, remainingLoad, d, context),
+                reachableBackwardTruckMask(label.current, coveredMask, latestTime, remainingLoad, d, context, reachability),
                 0L
         );
         insertBackwardSplit(next, queue, buckets, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
@@ -1985,6 +2005,10 @@ final class PricingSolver {
     private final class SplitBucketReachability {
         private final boolean[][][] primeLive;
         private final boolean[][][] vehicleLive;
+        private final boolean[][][] primeSourceReach;
+        private final boolean[][][] vehicleSourceReach;
+        private final boolean[][][] primeSourcePrefix;
+        private final boolean[][][] vehicleSourcePrefix;
         private final int timeBucketCount;
         private final int loadBucketCount;
         private final double timeBucketWidth;
@@ -1999,6 +2023,10 @@ final class PricingSolver {
             this.loadBucketWidth = pricingLoadBucketWidth(loadBucketCount);
             this.primeLive = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
             this.vehicleLive = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
+            this.primeSourceReach = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
+            this.vehicleSourceReach = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
+            this.primeSourcePrefix = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
+            this.vehicleSourcePrefix = new boolean[data.n + 1][timeBucketCount][loadBucketCount];
             boolean changed = true;
             while (changed) {
                 changed = false;
@@ -2023,12 +2051,19 @@ final class PricingSolver {
                     }
                 }
             }
+            buildSourceReach(d, context, scheduleProfile, forbidden);
         }
 
         boolean live(int node, boolean atPrime, double time, double load) {
             int tb = timeBucketIndex(time, timeBucketWidth, timeBucketCount);
             int lb = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
             return atPrime ? primeLive[node][tb][lb] : vehicleLive[node][tb][lb];
+        }
+
+        boolean reachableFromSource(int node, boolean atPrime, double latestTime, double remainingLoad) {
+            int tb = timeBucketIndex(Math.max(0.0, latestTime), timeBucketWidth, timeBucketCount);
+            int lb = loadBucketIndex(Math.max(0.0, remainingLoad), loadBucketWidth, loadBucketCount);
+            return atPrime ? primeSourcePrefix[node][tb][lb] : vehicleSourcePrefix[node][tb][lb];
         }
 
         private boolean primeCanReach(int node, double timeLower, double loadLower, int d,
@@ -2084,6 +2119,107 @@ final class PricingSolver {
             }
             double nextTime = timeLower + Math.max(data.truckService[node], schedule.makespan);
             return live(node, true, nextTime, nextLoad);
+        }
+
+        private void buildSourceReach(int d, PricingContext context,
+                                      ScheduleBucketProfile scheduleProfile,
+                                      ForbiddenContext forbidden) {
+            primeSourceReach[0][0][0] = true;
+            boolean changed = true;
+            while (changed) {
+                changed = false;
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    double timeLower = tb * timeBucketWidth;
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        double loadLower = lb * loadBucketWidth;
+                        for (int node = 0; node <= data.n; node++) {
+                            if (primeSourceReach[node][tb][lb]
+                                    && propagatePrimeSource(node, timeLower, loadLower, d, context, forbidden)) {
+                                changed = true;
+                            }
+                        }
+                        for (int node = 1; node <= data.n; node++) {
+                            if (vehicleSourceReach[node][tb][lb]
+                                    && propagateVehicleSource(node, timeLower, loadLower, d, scheduleProfile, forbidden)) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            buildSourcePrefixes(primeSourceReach, primeSourcePrefix);
+            buildSourcePrefixes(vehicleSourceReach, vehicleSourcePrefix);
+        }
+
+        private boolean propagatePrimeSource(int node, double timeLower, double loadLower, int d,
+                                             PricingContext context, ForbiddenContext forbidden) {
+            boolean changed = false;
+            for (int next : context.successors(node, timeLower, loadLower)) {
+                if (forbidden.truck(node, next)) {
+                    continue;
+                }
+                double arrival = timeLower + data.truckTime[node][next];
+                double nextLoad = loadLower + data.demand[next];
+                if (node == 0) {
+                    nextLoad += d * data.droneEquipmentWeight;
+                }
+                int ntb = timeBucketIndex(arrival, timeBucketWidth, timeBucketCount);
+                int nlb = loadBucketIndex(nextLoad, loadBucketWidth, loadBucketCount);
+                if (!vehicleSourceReach[next][ntb][nlb]) {
+                    vehicleSourceReach[next][ntb][nlb] = true;
+                    changed = true;
+                }
+            }
+            return changed;
+        }
+
+        private boolean propagateVehicleSource(int node, double timeLower, double loadLower, int d,
+                                               ScheduleBucketProfile scheduleProfile,
+                                               ForbiddenContext forbidden) {
+            boolean changed = false;
+            changed |= markPrimeSource(node, timeLower + data.truckService[node], loadLower);
+            for (DroneSchedule schedule : scheduleProfile.forwardSchedules(node, timeLower, loadLower)) {
+                if (forbidden.droneConflict(node, schedule.customerMask)) {
+                    continue;
+                }
+                if (timeLower > schedule.latestStart + 1e-7) {
+                    continue;
+                }
+                double nextLoad = loadLower + schedule.demand;
+                if (nextLoad > data.truckCapacity + 1e-7) {
+                    continue;
+                }
+                double nextTime = timeLower + Math.max(data.truckService[node], schedule.makespan);
+                changed |= markPrimeSource(node, nextTime, nextLoad);
+            }
+            return changed;
+        }
+
+        private boolean markPrimeSource(int node, double time, double load) {
+            int ntb = timeBucketIndex(time, timeBucketWidth, timeBucketCount);
+            int nlb = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
+            if (!primeSourceReach[node][ntb][nlb]) {
+                primeSourceReach[node][ntb][nlb] = true;
+                return true;
+            }
+            return false;
+        }
+
+        private void buildSourcePrefixes(boolean[][][] base, boolean[][][] prefix) {
+            for (int node = 0; node <= data.n; node++) {
+                for (int tb = 0; tb < timeBucketCount; tb++) {
+                    for (int lb = 0; lb < loadBucketCount; lb++) {
+                        boolean value = base[node][tb][lb];
+                        if (tb > 0) {
+                            value |= prefix[node][tb - 1][lb];
+                        }
+                        if (lb > 0) {
+                            value |= prefix[node][tb][lb - 1];
+                        }
+                        prefix[node][tb][lb] = value;
+                    }
+                }
+            }
         }
     }
 
