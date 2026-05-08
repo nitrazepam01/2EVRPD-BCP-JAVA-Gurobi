@@ -303,6 +303,17 @@ final class PricingSolver {
                     forbiddenTruckArcs, forbiddenDroneDispatches,
                     requiredTruckArcs, requiredDroneDispatches, proofMode);
             if (!bidirectional.columns.isEmpty()) {
+                if (!proofMode && shouldRefineBidirectional(bidirectional)) {
+                    SolverConfig forwardOnly = config.copy();
+                    forwardOnly.useSplitBidirectional = false;
+                    PricingSolver fallback = new PricingSolver(data, schedules, forwardOnly);
+                    PricingResult forwardPass = fallback.priceSplitInternal(duals, master, existingSignatures,
+                            forbiddenTruckArcs, forbiddenDroneDispatches,
+                            requiredTruckArcs, requiredDroneDispatches, false);
+                    if (!forwardPass.columns.isEmpty()) {
+                        return mergeSelectedByReducedCost(master, duals, bidirectional, forwardPass);
+                    }
+                }
                 return bidirectional;
             }
             if (proofMode || bidirectional.provesNoNegativeColumns()) {
@@ -318,6 +329,14 @@ final class PricingSolver {
         return priceSplitInternal(duals, master, existingSignatures,
                 forbiddenTruckArcs, forbiddenDroneDispatches,
                 requiredTruckArcs, requiredDroneDispatches, proofMode);
+    }
+
+    private boolean shouldRefineBidirectional(PricingResult bidirectional) {
+        if (bidirectional == null || bidirectional.stats == null || bidirectional.stats.timeInterrupted) {
+            return false;
+        }
+        int threshold = Math.max(4, Math.min(8, Math.max(1, config.columnsPerPricing / 30)));
+        return bidirectional.stats.selectedRoutes <= threshold;
     }
 
     private PricingResult priceSplitInternal(DualValues duals, MasterProblem master, Set<String> existingSignatures,
@@ -377,6 +396,57 @@ final class PricingSolver {
         }
         stats.selectedRoutes = selected.size();
         return new PricingResult(selected, interrupted || stats.timeInterrupted, pool, stats);
+    }
+
+    private PricingResult mergeSelectedByReducedCost(MasterProblem master, DualValues duals,
+                                                     PricingResult primary, PricingResult fallback) {
+        List<ScoredRoute> scored = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        addScored(master, duals, scored, seen, primary.columns);
+        addScored(master, duals, scored, seen, fallback.columns);
+        scored.sort(Comparator.comparingDouble(s -> s.reducedCost));
+        int limit = Math.min(scored.size(), config.columnsPerPricing);
+        List<RouteColumn> selected = new ArrayList<>(limit);
+        for (int i = 0; i < limit; i++) {
+            selected.add(scored.get(i).route);
+        }
+        List<RouteColumn> pool = mergePools(primary.pool, fallback.pool);
+        PricingStats stats = fallback.stats != null ? fallback.stats : primary.stats;
+        if (stats != null) {
+            stats.selectedRoutes = selected.size();
+            stats.candidateRoutes = pool.size();
+        }
+        return new PricingResult(selected,
+                primary.interrupted || fallback.interrupted, pool, stats);
+    }
+
+    private void addScored(MasterProblem master, DualValues duals,
+                           List<ScoredRoute> scored, Set<String> seen,
+                           List<RouteColumn> routes) {
+        for (RouteColumn route : routes) {
+            if (route != null && seen.add(route.signature)) {
+                double reducedCost = master.reducedCost(route, duals);
+                if (reducedCost < -1e-6) {
+                    scored.add(new ScoredRoute(route, reducedCost));
+                }
+            }
+        }
+    }
+
+    private List<RouteColumn> mergePools(List<RouteColumn> primary, List<RouteColumn> fallback) {
+        List<RouteColumn> out = new ArrayList<>(primary.size() + fallback.size());
+        Set<String> seen = new HashSet<>();
+        for (RouteColumn route : primary) {
+            if (route != null && seen.add(route.signature)) {
+                out.add(route);
+            }
+        }
+        for (RouteColumn route : fallback) {
+            if (route != null && seen.add(route.signature)) {
+                out.add(route);
+            }
+        }
+        return out;
     }
 
     private boolean priceForDroneCountSplit(int d, DualValues duals, MasterProblem master,
@@ -1759,6 +1829,16 @@ final class PricingSolver {
 
         boolean provesNoNegativeColumns() {
             return columns.isEmpty() && stats.provenNoNegative;
+        }
+    }
+
+    private static final class ScoredRoute {
+        final RouteColumn route;
+        final double reducedCost;
+
+        ScoredRoute(RouteColumn route, double reducedCost) {
+            this.route = route;
+            this.reducedCost = reducedCost;
         }
     }
 
