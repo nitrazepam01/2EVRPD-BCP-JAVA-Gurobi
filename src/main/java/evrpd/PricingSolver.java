@@ -784,6 +784,31 @@ final class PricingSolver {
         return ready;
     }
 
+    private static double[] backwardReadyTimesAfterArrival(double latestTime, int d) {
+        if (d <= 0) {
+            return new double[0];
+        }
+        double[] ready = new double[d];
+        java.util.Arrays.fill(ready, latestTime);
+        return ready;
+    }
+
+    private static double[] backwardReadyTimesAfterService(double latestTime, DroneSchedule schedule, int d) {
+        if (d <= 0) {
+            return new double[0];
+        }
+        double[] ready = new double[d];
+        int active = schedule == null ? 0 : Math.min(d, schedule.pathLatestStartsSorted.length);
+        int idle = d - active;
+        java.util.Arrays.fill(ready, 0, idle, latestTime);
+        if (schedule != null) {
+            for (int i = 0; i < active; i++) {
+                ready[idle + i] = schedule.pathLatestStartsSorted[i];
+            }
+        }
+        return ready;
+    }
+
     private long reachableTruckMask(int current, long coveredMask, double time, double load, int d,
                                     PricingContext context) {
         long mask = 0L;
@@ -928,6 +953,7 @@ final class PricingSolver {
                         remainingLoad,
                         0.0,
                         0.0,
+                        d,
                         label.customerDualCredit + (prev == 0 ? 0.0 : context.customerDual(prev)),
                         label.futureReducedCost + data.truckTime[prev][label.current] + context.truckArcTerm(prev, label.current),
                         0L,
@@ -993,6 +1019,7 @@ final class PricingSolver {
                 remainingLoad,
                 dwell,
                 data.truckService[label.current],
+                d,
                 label.customerDualCredit + context.customerDual(label.current),
                 label.futureReducedCost + dwell - context.customerDual(label.current) + context.scheduleTerm(schedule),
                 reachableBackwardTruckMask(label.current, coveredMask, latestTime, remainingLoad, d, context),
@@ -1361,6 +1388,14 @@ final class PricingSolver {
     }
 
     private static boolean dominatesBackwardScheduleState(BackwardSplitLabel a, BackwardSplitLabel b) {
+        if (a.droneReadyTimesSorted.length != b.droneReadyTimesSorted.length) {
+            return false;
+        }
+        for (int i = 0; i < a.droneReadyTimesSorted.length; i++) {
+            if (a.droneReadyTimesSorted[i] + 1e-9 < b.droneReadyTimesSorted[i]) {
+                return false;
+            }
+        }
         if (a.schedulePathLatestStartsSorted.length != b.schedulePathLatestStartsSorted.length) {
             return false;
         }
@@ -2045,13 +2080,14 @@ final class PricingSolver {
         final double adjustedVehicleReducedCost;
         final double[] adjustedDroneReducedCostsSorted;
         final double[] schedulePathLatestStartsSorted;
+        final double[] droneReadyTimesSorted;
         final long reachableTruckMask;
         final long reachableDroneMask;
         boolean active = true;
 
         BackwardSplitLabel(int current, boolean atPrime, long coveredMask, BackwardSplitLabel parent,
                            DroneSchedule schedule, int depth, double latestTime, double remainingLoad,
-                           double localDwell, double vehicleServiceTime, double customerDualCredit,
+                           double localDwell, double vehicleServiceTime, int droneSlotCount, double customerDualCredit,
                            double futureReducedCost, long reachableTruckMask, long reachableDroneMask) {
             this.current = current;
             this.atPrime = atPrime;
@@ -2078,10 +2114,12 @@ final class PricingSolver {
                     }
                     this.schedulePathLatestStartsSorted = schedule.pathLatestStartsSorted;
                 }
+                this.droneReadyTimesSorted = backwardReadyTimesAfterService(latestTime, schedule, droneSlotCount);
             } else {
                 this.adjustedVehicleReducedCost = futureReducedCost;
                 this.adjustedDroneReducedCostsSorted = EMPTY_DOUBLES;
                 this.schedulePathLatestStartsSorted = EMPTY_DOUBLES;
+                this.droneReadyTimesSorted = backwardReadyTimesAfterArrival(latestTime, droneSlotCount);
             }
             this.reachableTruckMask = reachableTruckMask;
             this.reachableDroneMask = reachableDroneMask;
@@ -2099,6 +2137,7 @@ final class PricingSolver {
                     data.truckCapacity - d * data.droneEquipmentWeight,
                     0.0,
                     0.0,
+                    d,
                     0.0,
                     0.0,
                     0L,
