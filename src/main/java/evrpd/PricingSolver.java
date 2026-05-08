@@ -114,6 +114,8 @@ final class PricingSolver {
 
         PricingContext context = new PricingContext(data, master, duals, d,
                 bucketCount, bucketWidth, loadBucketCount, loadBucketWidth);
+        ScheduleBucketProfile scheduleProfile = new ScheduleBucketProfile(d, bucketCount, bucketWidth,
+                loadBucketCount, loadBucketWidth, false);
         Label root = Label.root(context);
         queue.add(root);
         bucketList(buckets, 0, 0).add(root);
@@ -172,13 +174,18 @@ final class PricingSolver {
                         bucketCount, bucketWidth, context, forbidden, stats);
                 if (d > 0) {
                     int considered = 0;
-                    List<DroneSchedule> launchSchedules = schedules.schedulesByLatestStart(next, d);
-                    int feasibleByStart = latestStartPrefix(launchSchedules, arrival);
-                    for (int si = 0; si < feasibleByStart; si++) {
-                        DroneSchedule schedule = launchSchedules.get(si);
+                    for (DroneSchedule schedule : scheduleProfile.forwardSchedules(next, arrival, label.load)) {
                         if ((label.coveredMask & schedule.customerMask) != 0L
                                 || (schedule.customerMask & nextBit) != 0L
                                 || forbidden.droneConflict(next, schedule.customerMask)) {
+                            continue;
+                        }
+                        double exactLoad = label.load + data.demand[next] + schedule.demand;
+                        if (label.depth == 0) {
+                            exactLoad += d * data.droneEquipmentWeight;
+                        }
+                        if (exactLoad > data.truckCapacity + 1e-7
+                                || arrival > schedule.latestStart + 1e-7) {
                             continue;
                         }
                         if (config.maxSchedulesPerExtension >= 0
@@ -377,7 +384,7 @@ final class PricingSolver {
         PricingContext context = new PricingContext(data, master, duals, d,
                 timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth);
         ScheduleBucketProfile scheduleProfile = new ScheduleBucketProfile(d, timeBucketCount, timeBucketWidth,
-                loadBucketCount, loadBucketWidth);
+                loadBucketCount, loadBucketWidth, true);
         SplitLabel root = SplitLabel.root(context);
         queue.add(root);
         splitBucketList(buckets, 0, true, 0, 0).add(root);
@@ -1042,6 +1049,9 @@ final class PricingSolver {
             }
             double joinLoadLimit = backward.remainingLoad + data.demand[forwardLabel.current];
             if (!forwardLabel.atPrime && !backward.schedule.isEmpty()) {
+                if (backward.schedule.launch != forwardLabel.current) {
+                    continue;
+                }
                 joinLoadLimit += backward.schedule.demand;
             }
             if (forwardLabel.load > joinLoadLimit + 1e-9) {
@@ -1744,7 +1754,8 @@ final class PricingSolver {
 
         @SuppressWarnings("unchecked")
         ScheduleBucketProfile(int d, int timeBucketCount, double timeBucketWidth,
-                              int loadBucketCount, double loadBucketWidth) {
+                              int loadBucketCount, double loadBucketWidth,
+                              boolean upToD) {
             this.timeBucketCount = Math.max(1, timeBucketCount);
             this.loadBucketCount = Math.max(1, loadBucketCount);
             this.timeBucketWidth = Math.max(1.0, timeBucketWidth);
@@ -1755,7 +1766,9 @@ final class PricingSolver {
                 return;
             }
             for (int launch = 1; launch <= data.n; launch++) {
-                List<DroneSchedule> all = schedules.schedulesByLatestStartUpTo(launch, d);
+                List<DroneSchedule> all = upToD
+                        ? schedules.schedulesByLatestStartUpTo(launch, d)
+                        : schedules.schedulesByLatestStart(launch, d);
                 if (all.isEmpty()) {
                     continue;
                 }
