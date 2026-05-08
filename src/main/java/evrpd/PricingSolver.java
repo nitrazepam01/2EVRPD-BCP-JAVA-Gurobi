@@ -1372,6 +1372,9 @@ final class PricingSolver {
         List<RouteColumn> pool = mergePools(primary.pool, fallback.pool);
         PricingStats stats = fallback.stats != null ? fallback.stats : primary.stats;
         if (stats != null) {
+            if (primary.stats != null) {
+                stats.slotExpandedBidirectional |= primary.stats.slotExpandedBidirectional;
+            }
             stats.selectedRoutes = selected.size();
             stats.candidateRoutes = pool.size();
         }
