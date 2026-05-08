@@ -619,7 +619,48 @@ final class PricingSolver {
     }
 
     private double backwardCutoff(BackwardSplitLabel label) {
-        return label.latestTime;
+        return label.backwardMinPi;
+    }
+
+    private BackwardResourceState backwardTruckResources(BackwardSplitLabel label, double truckTime) {
+        double[] pi = new double[label.backwardPi.length];
+        for (int i = 0; i < pi.length; i++) {
+            pi[i] = label.backwardPi[i] - truckTime;
+        }
+        double[] rho = new double[label.backwardRho.length];
+        return new BackwardResourceState(pi, rho, label.backwardC1,
+                label.backwardC2 + label.backwardMaxRho + truckTime);
+    }
+
+    private BackwardResourceState backwardServiceResources(BackwardSplitLabel label, DroneSchedule schedule,
+                                                           PricingContext context) {
+        double[] pi = new double[label.backwardPi.length];
+        double[] rho = new double[label.backwardRho.length];
+        rho[0] = data.truckService[label.current];
+        pi[0] = Math.min(data.deadline[label.current], label.backwardPi[0] - rho[0]);
+        int droneSlots = label.backwardPi.length - 1;
+        int active = schedule == null ? 0 : Math.min(droneSlots, schedule.pathDurationsSorted.length);
+        int idle = Math.max(0, droneSlots - active);
+        for (int i = 0; i < idle; i++) {
+            pi[i + 1] = label.backwardPi[i + 1];
+        }
+        for (int i = 0; i < active; i++) {
+            int slot = idle + i + 1;
+            double duration = schedule.pathDurationsSorted[i];
+            rho[slot] = duration;
+            double latestStart = label.backwardPi[slot] - duration;
+            if (!schedule.isEmpty()) {
+                latestStart = Math.min(latestStart, schedule.latestStart);
+            }
+            pi[slot] = latestStart;
+        }
+        double c1 = label.backwardC1 + (label.current == 0 ? 0.0 : context.customerDual(label.current));
+        if (schedule != null) {
+            for (int customer : schedule.customers) {
+                c1 += context.customerDual(customer);
+            }
+        }
+        return new BackwardResourceState(pi, rho, c1, label.backwardC2);
     }
 
     private void tryDriveSplit(SplitLabel label, int next, double arrival, int d,
@@ -1086,13 +1127,14 @@ final class PricingSolver {
                 if (remainingLoad < -1e-9) {
                     continue;
                 }
-                double latestTime = label.latestTime - data.truckTime[prev][label.current];
+                double truckTime = data.truckTime[prev][label.current];
+                BackwardResourceState resourceState = backwardTruckResources(label, truckTime);
+                double latestTime = Math.min(label.latestTime - truckTime, resourceState.minPi);
                 if (prev == 0) {
                     if (latestTime < -1e-9) {
                         continue;
                     }
                 } else {
-                    latestTime = Math.min(latestTime, data.deadline[prev]);
                     if (latestTime < data.truckTime[0][prev] - 1e-9) {
                         continue;
                     }
@@ -1115,7 +1157,8 @@ final class PricingSolver {
                         label.customerDualCredit + (prev == 0 ? 0.0 : context.customerDual(prev)),
                         label.futureReducedCost + data.truckTime[prev][label.current] + context.truckArcTerm(prev, label.current),
                         0L,
-                        reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d, scheduleProfile, forbidden, reachability)
+                        reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d, scheduleProfile, forbidden, reachability),
+                        resourceState
                 );
                 insertBackwardSplit(next, queue, buckets, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                         backwardStateLabels);
@@ -1158,7 +1201,8 @@ final class PricingSolver {
             return;
         }
         double dwell = Math.max(data.truckService[label.current], schedule.makespan);
-        double latestTime = backwardLatestTimeAfterService(label.current, label.latestTime, schedule);
+        BackwardResourceState resourceState = backwardServiceResources(label, schedule, context);
+        double latestTime = resourceState.minPi;
         if (latestTime < data.truckTime[0][label.current] - 1e-9) {
             return;
         }
@@ -1185,7 +1229,8 @@ final class PricingSolver {
                 label.customerDualCredit + context.customerDual(label.current),
                 label.futureReducedCost + dwell - context.customerDual(label.current) + context.scheduleTerm(schedule),
                 reachableBackwardTruckMask(label.current, coveredMask, latestTime, remainingLoad, d, context, reachability),
-                0L
+                0L,
+                resourceState
         );
         insertBackwardSplit(next, queue, buckets, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                 backwardStateLabels);
@@ -1468,11 +1513,20 @@ final class PricingSolver {
     }
 
     private static boolean compatibleJoinReadyTimes(SplitLabel forwardLabel, BackwardSplitLabel backwardLabel) {
+        if (backwardLabel.backwardPi.length != forwardLabel.droneReadyTimesSorted.length + 1) {
+            return false;
+        }
+        if (forwardLabel.time > backwardLabel.backwardPi[0] + 1e-9) {
+            return false;
+        }
         if (forwardLabel.droneReadyTimesSorted.length != backwardLabel.droneReadyTimesSorted.length) {
             return false;
         }
         for (int i = 0; i < forwardLabel.droneReadyTimesSorted.length; i++) {
             if (forwardLabel.droneReadyTimesSorted[i] > backwardLabel.droneReadyTimesSorted[i] + 1e-9) {
+                return false;
+            }
+            if (forwardLabel.droneReadyTimesSorted[i] > backwardLabel.backwardPi[i + 1] + 1e-9) {
                 return false;
             }
         }
@@ -1549,6 +1603,9 @@ final class PricingSolver {
         if (a.latestTime + 1e-9 < b.latestTime) {
             return false;
         }
+        if (!dominatesBackwardReferenceState(a, b)) {
+            return false;
+        }
         if (a.adjustedVehicleReducedCost > b.adjustedVehicleReducedCost + 1e-9) {
             return false;
         }
@@ -1562,6 +1619,25 @@ final class PricingSolver {
             return false;
         }
         return a.futureReducedCost <= b.futureReducedCost + 1e-9;
+    }
+
+    private static boolean dominatesBackwardReferenceState(BackwardSplitLabel a, BackwardSplitLabel b) {
+        if (a.backwardPi.length != b.backwardPi.length || a.backwardRho.length != b.backwardRho.length) {
+            return false;
+        }
+        for (int i = 0; i < a.backwardPi.length; i++) {
+            if (a.backwardPi[i] + 1e-9 < b.backwardPi[i]) {
+                return false;
+            }
+        }
+        double adjustedA = a.backwardC2 - a.backwardC1;
+        double adjustedB = b.backwardC2 - b.backwardC1;
+        for (int i = 0; i < a.backwardRho.length; i++) {
+            if (a.backwardRho[i] + adjustedA > b.backwardRho[i] + adjustedB + 1e-9) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static boolean dominatesBackwardScheduleState(BackwardSplitLabel a, BackwardSplitLabel b) {
@@ -1992,6 +2068,42 @@ final class PricingSolver {
         CandidateRoute(RouteColumn route, double reducedCost) {
             this.route = route;
             this.reducedCost = reducedCost;
+        }
+    }
+
+    private static final class BackwardResourceState {
+        final double[] pi;
+        final double[] rho;
+        final double c1;
+        final double c2;
+        final double minPi;
+        final double maxRho;
+
+        BackwardResourceState(double[] pi, double[] rho, double c1, double c2) {
+            this.pi = java.util.Arrays.copyOf(pi, pi.length);
+            this.rho = java.util.Arrays.copyOf(rho, rho.length);
+            this.c1 = c1;
+            this.c2 = c2;
+            double min = this.pi.length == 0 ? Double.POSITIVE_INFINITY : this.pi[0];
+            for (int i = 1; i < this.pi.length; i++) {
+                if (this.pi[i] < min) {
+                    min = this.pi[i];
+                }
+            }
+            this.minPi = min;
+            double max = 0.0;
+            for (double value : this.rho) {
+                if (value > max) {
+                    max = value;
+                }
+            }
+            this.maxRho = max;
+        }
+
+        static BackwardResourceState root(double latestDepot, int droneSlotCount) {
+            double[] pi = new double[droneSlotCount + 1];
+            java.util.Arrays.fill(pi, latestDepot);
+            return new BackwardResourceState(pi, new double[droneSlotCount + 1], 0.0, 0.0);
         }
     }
 
@@ -2855,12 +2967,26 @@ final class PricingSolver {
         final double[] droneReadyTimesSorted;
         final long reachableTruckMask;
         final long reachableDroneMask;
+        final double[] backwardPi;
+        final double[] backwardRho;
+        final double backwardC1;
+        final double backwardC2;
+        final double backwardMinPi;
+        final double backwardMaxRho;
         boolean active = true;
+
+        private static double[] dronePiTail(BackwardResourceState resources) {
+            if (resources.pi.length <= 1) {
+                return EMPTY_DOUBLES;
+            }
+            return java.util.Arrays.copyOfRange(resources.pi, 1, resources.pi.length);
+        }
 
         BackwardSplitLabel(int current, boolean atPrime, long coveredMask, BackwardSplitLabel parent,
                            DroneSchedule schedule, int depth, double latestTime, double remainingLoad,
                            double localDwell, double vehicleServiceTime, int droneSlotCount, double customerDualCredit,
-                           double futureReducedCost, long reachableTruckMask, long reachableDroneMask) {
+                           double futureReducedCost, long reachableTruckMask, long reachableDroneMask,
+                           BackwardResourceState resources) {
             this.current = current;
             this.atPrime = atPrime;
             this.coveredMask = coveredMask;
@@ -2873,17 +2999,23 @@ final class PricingSolver {
             this.vehicleServiceTime = vehicleServiceTime;
             this.customerDualCredit = customerDualCredit;
             this.futureReducedCost = futureReducedCost;
+            this.backwardPi = resources.pi;
+            this.backwardRho = resources.rho;
+            this.backwardC1 = resources.c1;
+            this.backwardC2 = resources.c2;
+            this.backwardMinPi = resources.minPi;
+            this.backwardMaxRho = resources.maxRho;
             double adjustedOffset = futureReducedCost - localDwell;
             if (!atPrime && current != 0) {
                 this.adjustedVehicleReducedCost = adjustedOffset + vehicleServiceTime;
                 this.adjustedDroneReducedCostsSorted = backwardAdjustedDroneCarries(adjustedOffset, schedule, droneSlotCount);
                 this.schedulePathLatestStartsSorted = schedule.isEmpty() ? EMPTY_DOUBLES : schedule.pathLatestStartsSorted;
-                this.droneReadyTimesSorted = backwardReadyTimesAfterService(latestTime, schedule, droneSlotCount);
+                this.droneReadyTimesSorted = dronePiTail(resources);
             } else {
                 this.adjustedVehicleReducedCost = futureReducedCost;
                 this.adjustedDroneReducedCostsSorted = backwardAdjustedDroneCarries(adjustedOffset, DroneSchedule.EMPTY, droneSlotCount);
                 this.schedulePathLatestStartsSorted = EMPTY_DOUBLES;
-                this.droneReadyTimesSorted = backwardReadyTimesAfterArrival(latestTime, droneSlotCount);
+                this.droneReadyTimesSorted = dronePiTail(resources);
             }
             this.reachableTruckMask = reachableTruckMask;
             this.reachableDroneMask = reachableDroneMask;
@@ -2905,7 +3037,8 @@ final class PricingSolver {
                     0.0,
                     0.0,
                     0L,
-                    0L
+                    0L,
+                    BackwardResourceState.root(data.deadline[0], d)
             );
         }
     }
