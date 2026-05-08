@@ -53,7 +53,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - 单无人机 schedule 和组合 schedule 都统一经过 `addPareto`，应用论文 Section 5.2.4 的容量型有效弧消除：`demand(launch) + d * droneEquipmentWeight + demand(schedule) <= Q`。
   - `addPareto` 中 dominated schedule 删除改成手写写指针循环，减少 DP 热路径上的 lambda/iterator 分配。
   - 同一 `launch,d,K` 下如果 `makespan/latestStart` 完全相同，则 schedule 在当前 master/pricing/branching 系数中等价，保留一个即可；修正 `Cardiff25_02` drone speed 为 reference/paper 的 `15` 后，当前 root-only benchmark 枚举为 `2890` 个 schedule。
-  - 默认启用保守 SPR pruning：若从 launch 出发、用 truck-only partial route 服务同一组 drone customers，到任一可行后继都严格短于论文中的 `ms(s) + c_ij` 比较式，并满足 deadline，则删除该 drone schedule。SPR 比较两侧都不再把 launch 点的 truck service time 计入时长；`Cardiff25_14` 的 2026-05-07 诊断表明，若把该服务时间计入比较式，会把 paper route 的 root incumbent 从 `2530.683333` 推高到 `2551.350000`。可用 `--no-spr` 关闭；`--exact` 会关闭该剪枝以便做保守证明实验；`--spr-exact-customers N` 可启用小 mask 的混合 truck+drone SPR DP，仍保持实验状态，默认关闭。
+  - 默认启用 SPR pruning：若从 launch 出发、用 mixed truck+drone partial route 或回退路径服务同一组 drone customers，到任一可行后继都严格短于论文中的 `ms(s) + c_ij` 比较式，并满足 deadline，则删除该 drone schedule。SPR 比较两侧都不再把 launch 点的 truck service time 计入时长；`Cardiff25_14` 的 2026-05-07 诊断表明，若把该服务时间计入比较式，会把 paper route 的 root incumbent 从 `2530.683333` 推高到 `2551.350000`。可用 `--no-spr` 关闭；`--exact` 现在也保留 SPR，并会让大 mask 先尝试 budgeted full mixed SPR；`--spr-exact-customers N` 仍可设定纯 exact 的小 mask 阈值。
   - 增加实验开关 `--alt-spr-repair N` / `--alt-spr-init N` / `--alt-spr-pricing N`，用于用另一套 mixed-SPR threshold 做 incumbent repair、初始列或常规 pricing 对照。它们默认关闭；`--alt-spr-repair` 不参与 dual proof。
   - SPR 的 truck-only replacement DP 对同一个 schedule 只计算一次，并复用到所有 feasible successor；这保持剪枝逻辑不变，但避免对 dominated schedule 重复计算相同子问题。
   - `InitialColumns.makeRoute` 会拒绝无人机 schedule 的 launch 不在 truck path 上的列，并允许 schedule 使用的无人机数不超过 route 的 `d`；这避免 route refinement 和启发式列池向 master 注入不可执行列。
@@ -109,7 +109,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - 增加可选 `--stabilization` 平滑对偶 pricing。实现会用 trial signature 集合，并只接受真实 reduced cost 仍为负的列；若没有接受列，则回到真实对偶 pricing，保证 proof 逻辑不被平滑对偶替代。
   - 增加可选 `--inspection` route inspection pool。pricing 会返回未加入 master 的候选池，inspection 模式可在后续迭代按当前真实 reduced cost 检查这些候选。Cardiff25_01 当前测试中该模式较差，因此默认关闭。
   - 修复 `--price-pool` 签名污染：候选列只有真正加入 master 时才写入全局 signature set，避免未加入的候选永久无法进入列池。
-  - 增加 `--exact` 模式：关闭三阶段 pricing、SPR、schedule/neighborhood/label/bucket 截断，供完整证明实验使用；默认 benchmark 不启用，因为 25 客户上耗时明显更高。
+  - 增加 `--exact` 模式：关闭三阶段 pricing、schedule/neighborhood/label/bucket 截断，并保留 SPR 作为安全预处理；默认 benchmark 不启用，因为 25 客户上耗时明显更高。
   - 当前 Cardiff25_01 benchmark 下，默认关闭平滑对偶，保留三阶段定价。
   - `PricingResult.pool` 保存 pricing 中枚举到但未加入 master 的候选列；`--inspection` 会用当前真实对偶重新计算 reduced cost，若找到负列则直接加入 master，否则再调用 pricing。
   - 当 pricing 能在当前轮完整枚举 improving routes，且总候选数不超过 inspection threshold（当前沿用 `inspectionPoolLimit=5000`）时，`ColumnGeneration` 会把整批枚举到的 improving routes 都注入 master，而不是只保留前 `--cols` 条。这更接近论文中“若 improving routes 总数较小，则把所有 routes 加入 RMP 再交给 MIP”的 route-enumeration-by-inspection 逻辑。
@@ -282,9 +282,9 @@ run.bat 2E-VRP-D_instances\25_customers\Cardiff25_04.txt --time 900 --node-time 
 
 - Cardiff10_01 与 Cardiff15_01 可以在上面列出的参数下证明最优。
 - `Cardiff25_01`、`Cardiff25_02`、`Cardiff25_03`、`Cardiff25_04` 已证明到论文 Table 11 最优值；`Cardiff25_05`、`06`、`07`、`08`、`09`、`10`、`11`、`13`、`15`、`16`、`17`、`18`、`19`、`20` 当前也已对齐论文值。2026-05-07 继续补强 mixed SPR 主线后，`Cardiff25_12` 也可在 root-only `--r1c` 路径上证明到 `Primal/Dual = 4775.933333`。`Cardiff25_14` 在修正 SPR launch-duration 比较式后可找到论文 incumbent `2530.683333`，但当前 paper-default ARCC 主线仍需要再单独复核。
-- 已实现一个可选的 smoothed-dual heuristic pricing (`--stabilization`) 和 odd subset-row R1C (`--r1c`, 默认最大 size 5)；R1C 已与 pricing proof 一起联动，但仍只是论文 BaPCod 中 lm-R1Cs 的一个严格子集。bucket-arc elimination 与 route enumeration by inspection 仍未完整实现。
+- 已实现一个可选的 smoothed-dual heuristic pricing (`--stabilization`) 和 odd subset-row R1C (`--r1c`, 默认最大 size 5)；R1C 已与 pricing proof 一起联动。bucket-arc elimination 已在 split/exact pricing 路径上做成固定点版本，route enumeration by inspection 仍只是实验性列池路径。
   - ARCC 已实现；当前默认按论文 Eq. (12) 使用 `ceil(sum q_i / q_1^d)`。此前一度切到 `ceil(sum q_i / Q)` 兼容路径来核对 25 客户结果，现在保留为可选开关 `--arcc-rhs-q`，但主线复现以论文公式为准。
-  - SPR replacement criterion 已进一步主线化：默认对 `|K| <= 8` 使用 exact mixed truck+drone partial-route DP，对 `8 < |K| <= 12` 使用“launch 点一趟 drone schedule + truck-only residual route”的 hybrid 近似，再往上才退回 deadline-safe 的 truck-only sufficient test。
+  - SPR replacement criterion 已进一步主线化：默认先尝试 budgeted full mixed truck+drone partial-route DP；若大 mask 触发 label budget，则在 hybrid 阈值内回退到 launch-schedule-plus-truck hybrid profile，再往上回到 truck-only sufficient test。`--spr-full` 可把 full mixed 尝试推到无预算的激进路径。
 - Route-elimination incumbent repair 已默认开启，能把 singleton / small-route 解合并回更优的 multi-customer route；它修复了 Cardiff25_02 的 3.666667 primal 缺口。Dual 证明由 final proof pricing / LP-proof fallback 给出。
 - 最新回归：
   - `Cardiff10_01.txt`：`Primal/Dual 1223.616667`，`Elapsed 12.55s`

@@ -15,7 +15,7 @@ Implemented algorithmic components:
 - Optional experimental split-node pricing path `--split-pricing`, which uses explicit `V / V'` service/drive phases to get closer to the paper's Section 5.1 pricing graph semantics.
 - Optional experimental `--split-bidirectional`, which builds backward split-label frontiers and a first prime-state join skeleton on top of `--split-pricing`. This is still incomplete and not intended as the main path yet.
 - `--exact` now automatically enables `--split-pricing`, so the strict proof-oriented mode runs on the pricing path that is structurally closest to the paper's Section 5.1 graph.
-- In `--exact` mode, proof-inspection shortcuts and the Gurobi MIP proof fallback are also disabled, so the strict path relies on the labeling-based pricing engine rather than auxiliary proof shortcuts.
+- In `--exact` mode, proof-inspection shortcuts and the Gurobi MIP proof fallback are also disabled, so the strict path relies on the labeling-based pricing engine rather than auxiliary proof shortcuts. SPR preprocessing stays enabled and uses the same safe mixed partial-route logic as the mainline.
 - Section 6 style restricted heuristic parameters: `--Dh`, `--wh`, `--kh`, `--ph`.
 - Diversified heuristic route pool, reachability-priority insertion routes, route-order local refinement, and optional incumbent local search.
 
@@ -86,6 +86,10 @@ Useful tuning options:
                   exact weight-assignment budget; <=0 unlimited
 --inspection      optional enumerated route inspection pool
 --no-spr          disable conservative SPR pruning
+--spr-full        try full mixed truck+drone SPR before fallback
+--no-spr-full     disable budgeted full mixed SPR
+--spr-label-budget N
+                  exact SPR labels allowed for large masks before fallback
 --alt-spr-repair N
                   experimental incumbent repair with alternate SPR exact threshold
 --alt-spr-init N  experimental extra initial columns from alternate SPR threshold
@@ -127,7 +131,7 @@ Notes:
 - ARCC now defaults to the paper Eq. (12) right-hand side `ceil(sum q_i / q_1^d)`. A compatibility switch `--arcc-rhs-q` is kept for legacy experiments that still want the older `ceil(sum q_i / Q)` variant.
 - Drone schedules are also kept in a latest-start ordered view, so pricing can binary-search the feasible prefix for a label arrival time before applying bit-mask conflict checks.
 - Truck successors are prefiltered with a safe deadline-return test before pricing, and the split/exact pricing path now builds time/load bucketed truck and schedule arc profiles on top of that base graph.
-- SPR pruning is enabled by default. It removes a drone schedule only when a faster replacement partial route is found under the paper-style `ms(s) + c_ij` comparison term, with the launch-point truck service time excluded from that comparison. The current mainline now uses exact mixed truck+drone SPR DP by default for masks up to 8 customers, a launch-schedule-plus-truck hybrid profile up to 12 customers, and only falls back to the older truck-only sufficient test beyond that.
+- SPR pruning is enabled by default. It removes a drone schedule only when a faster replacement partial route is found under the paper-style `ms(s) + c_ij` comparison term, with the launch-point truck service time excluded from that comparison. The current mainline now tries the full mixed truck+drone SPR DP for every mask, using `--spr-label-budget` as a safety budget on large masks; if that budget is exceeded it falls back to the launch-schedule-plus-truck hybrid profile within the hybrid threshold, then to the older truck-only sufficient test.
 - Experimental alternate-SPR knobs are available for diagnostics. `--alt-spr-repair N` only tries incumbent repair with an alternate mixed-SPR threshold and does not affect pricing proof; `--alt-spr-init N` and `--alt-spr-pricing N` add alternate schedule columns for experiments and remain default off.
 - A smoothed-dual pricing pass is available with `--stabilization`; it is optional because the current Java implementation benchmarks better with the exact-dual staged pricing default on Cardiff25_01.
 - An experimental `--split-pricing` mode is now available. It keeps the current master and route output format, but pricing labels alternate explicitly between customer nodes `V` and their serviced copies `V'` instead of fully fusing “drive to next customer + service/launch there” into one transition. The split path now also carries lightweight `omega1 / omega2`-style reachable masks for truck and drone continuations, uses a separate load-bucket layer on top of the existing time buckets, no longer applies the regular-path schedule-extension cap or the candidate-pool saturated early stop, and allows launch schedules that use up to `d` drones rather than only schedules with exactly `d` nonempty drone paths. This makes its state and dominance structure closer to the reference labeling code. It is not yet the default mainline, but it is the current structural path toward a stricter reproduction of the paper's pricing graph.

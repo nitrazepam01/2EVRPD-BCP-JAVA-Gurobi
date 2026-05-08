@@ -574,6 +574,7 @@ final class BranchCutAndPrice {
         }
         SolverConfig alt = config.copy();
         alt.sprExactCustomerLimit = limit;
+        alt.useFullMixedSpr = false;
         DroneScheduleEnumerator altSchedules = new DroneScheduleEnumerator(data, alt);
         altSchedules.enumerate();
         IncumbentCandidate repaired = improveIncumbent(data, altSchedules, config,

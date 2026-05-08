@@ -128,6 +128,13 @@ public final class Main {
                 c.sprExactCustomerLimit = Integer.parseInt(args[++i]);
             } else if ("--spr-hybrid-customers".equals(a) && i + 1 < args.length) {
                 c.sprHybridCustomerLimit = Integer.parseInt(args[++i]);
+            } else if ("--spr-full".equals(a)) {
+                c.useFullMixedSpr = true;
+                c.sprExactLabelLimit = Long.MAX_VALUE;
+            } else if ("--no-spr-full".equals(a)) {
+                c.useFullMixedSpr = false;
+            } else if ("--spr-label-budget".equals(a) && i + 1 < args.length) {
+                c.sprExactLabelLimit = Long.parseLong(args[++i]);
             } else if ("--alt-spr-init".equals(a) && i + 1 < args.length) {
                 c.alternateSprInitialCustomerLimit = Integer.parseInt(args[++i]);
             } else if ("--no-alt-spr-init".equals(a)) {
@@ -169,7 +176,7 @@ public final class Main {
                 c.useInspectionPool = true;
                 c.useProofInspectionPool = true;
                 c.useDualStabilization = false;
-                c.useSprPruning = false;
+                c.useSprPruning = true;
                 c.useMipProofPricing = false;
                 c.useMipPricingPrecheck = false;
                 c.maxExactNeighborhood = -1;
@@ -229,6 +236,7 @@ public final class Main {
         }
         SolverConfig altConfig = config.copy();
         altConfig.sprExactCustomerLimit = limit;
+        altConfig.useFullMixedSpr = false;
         DroneScheduleEnumerator altSchedules = new DroneScheduleEnumerator(data, altConfig);
         altSchedules.enumerate();
         List<RouteColumn> altRoutes = InitialColumns.build(data, altSchedules, altConfig);
@@ -311,6 +319,9 @@ public final class Main {
         System.out.println("                         enable mixed SPR DP for schedules with up to N customers");
         System.out.println("  --spr-hybrid-customers N");
         System.out.println("                         enable hybrid SPR replacement up to N customers");
+        System.out.println("  --spr-full             try full mixed SPR before hybrid/truck fallback");
+        System.out.println("  --no-spr-full          disable budgeted full mixed SPR fallback");
+        System.out.println("  --spr-label-budget N   max exact SPR labels for large masks before fallback");
         System.out.println("  --alt-spr-init N       add initial columns from alternate SPR exact threshold");
         System.out.println("  --no-alt-spr-init      disable alternate SPR initial columns");
         System.out.println("  --alt-spr-pricing N    add regular-pricing columns from alternate SPR threshold");

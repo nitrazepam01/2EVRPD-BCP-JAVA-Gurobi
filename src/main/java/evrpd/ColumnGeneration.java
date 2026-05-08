@@ -596,6 +596,7 @@ final class ColumnGeneration {
         }
         SolverConfig altConfig = config.copy();
         altConfig.sprExactCustomerLimit = limit;
+        altConfig.useFullMixedSpr = false;
         DroneScheduleEnumerator altSchedules = new DroneScheduleEnumerator(data, altConfig);
         altSchedules.enumerate();
         return new PricingSolver(data, altSchedules, config);

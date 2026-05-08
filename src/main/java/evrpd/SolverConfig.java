@@ -80,6 +80,8 @@ final class SolverConfig {
     boolean printPricingStats = false;
     int sprExactCustomerLimit = 8;
     int sprHybridCustomerLimit = 12;
+    boolean useFullMixedSpr = true;
+    long sprExactLabelLimit = 100_000L;
     int alternateSprInitialCustomerLimit = 0;
     int alternateSprPricingCustomerLimit = 0;
     int alternateSprRepairCustomerLimit = 0;
@@ -180,6 +182,8 @@ final class SolverConfig {
         c.printPricingStats = printPricingStats;
         c.sprExactCustomerLimit = sprExactCustomerLimit;
         c.sprHybridCustomerLimit = sprHybridCustomerLimit;
+        c.useFullMixedSpr = useFullMixedSpr;
+        c.sprExactLabelLimit = sprExactLabelLimit;
         c.alternateSprInitialCustomerLimit = alternateSprInitialCustomerLimit;
         c.alternateSprPricingCustomerLimit = alternateSprPricingCustomerLimit;
         c.alternateSprRepairCustomerLimit = alternateSprRepairCustomerLimit;

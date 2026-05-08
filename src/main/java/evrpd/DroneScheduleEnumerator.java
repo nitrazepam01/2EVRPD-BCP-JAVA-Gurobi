@@ -23,6 +23,8 @@ final class DroneScheduleEnumerator {
     int totalSchedules;
     int totalDroneArcs;
     int sprPrunedSchedules;
+    int sprExactProfiles;
+    int sprExactProfileFallbacks;
     boolean neighborhoodTruncated;
 
     @SuppressWarnings("unchecked")
@@ -63,8 +65,9 @@ final class DroneScheduleEnumerator {
         }
         double sec = (System.currentTimeMillis() - t0) / 1000.0;
         if (config.useSprPruning) {
-            System.out.printf("Drone schedule DP: schedules=%d, sprPruned=%d, max |N_i|=%d, time=%.2fs%n",
-                    totalSchedules, sprPrunedSchedules, Arrays.stream(neighborhoodSize).max().orElse(0), sec);
+            System.out.printf("Drone schedule DP: schedules=%d, sprPruned=%d, sprExact=%d, sprFallback=%d, max |N_i|=%d, time=%.2fs%n",
+                    totalSchedules, sprPrunedSchedules, sprExactProfiles, sprExactProfileFallbacks,
+                    Arrays.stream(neighborhoodSize).max().orElse(0), sec);
         } else {
             System.out.printf("Drone schedule DP: schedules=%d, max |N_i|=%d, time=%.2fs%n",
                     totalSchedules, Arrays.stream(neighborhoodSize).max().orElse(0), sec);
@@ -228,6 +231,8 @@ final class DroneScheduleEnumerator {
 
     private void applySprPruning() {
         sprPrunedSchedules = 0;
+        sprExactProfiles = 0;
+        sprExactProfileFallbacks = 0;
         sprProfileCache.clear();
         truckProfileCache.clear();
         for (int launch = 1; launch <= data.n; launch++) {
@@ -333,8 +338,21 @@ final class DroneScheduleEnumerator {
 
     private MixedSprProfile buildMixedSprProfile(int launch, int d, long customerMask) {
         int customerCount = Long.bitCount(customerMask);
-        if (customerCount <= config.sprExactCustomerLimit) {
-            return buildExactSprProfile(launch, d, customerMask);
+        if (customerCount == 0) {
+            return buildTruckOnlySprProfile(launch, customerMask);
+        }
+        if (customerCount <= config.sprExactCustomerLimit || config.useFullMixedSpr) {
+            long exactBudget = customerCount <= config.sprExactCustomerLimit
+                    || !config.useFullMixedSpr
+                    || config.sprExactLabelLimit <= 0
+                    ? Long.MAX_VALUE
+                    : config.sprExactLabelLimit;
+            MixedSprProfile exact = buildExactSprProfile(launch, d, customerMask, exactBudget);
+            if (!exact.truncated) {
+                sprExactProfiles++;
+                return exact;
+            }
+            sprExactProfileFallbacks++;
         }
         if (customerCount <= config.sprHybridCustomerLimit) {
             return buildHybridSprProfile(launch, d, customerMask);
@@ -405,58 +423,73 @@ final class DroneScheduleEnumerator {
     }
 
     private MixedSprProfile buildExactSprProfile(int launch, int d, long customerMask) {
+        return buildExactSprProfile(launch, d, customerMask, Long.MAX_VALUE);
+    }
+
+    private MixedSprProfile buildExactSprProfile(int launch, int d, long customerMask, long labelLimit) {
         MixedSprProfile profile = new MixedSprProfile(data.n);
         int[] customers = customersFromMask(customerMask);
         int m = customers.length;
+        if (m >= 31) {
+            profile.truncated = true;
+            return profile;
+        }
         int fullMask = (1 << m) - 1;
         double launchThreshold = data.truckTime[0][launch];
-
-        long[] globalMaskByLocal = new long[1 << m];
-        for (int mask = 1; mask <= fullMask; mask++) {
-            int bit = mask & -mask;
-            int idx = Integer.numberOfTrailingZeros(bit);
-            globalMaskByLocal[mask] = globalMaskByLocal[mask ^ bit] | customerBit(customers[idx]);
+        int[] localBitByCustomer = new int[data.n + 1];
+        for (int idx = 0; idx < m; idx++) {
+            localBitByCustomer[customers[idx]] = 1 << idx;
         }
-
         @SuppressWarnings("unchecked")
-        List<DroneSchedule>[][] scheduleLookup = new List[m + 1][1 << m];
+        List<SprScheduleChoice>[] scheduleChoicesByCurrent = new List[m + 1];
         for (int currentIdx = 0; currentIdx <= m; currentIdx++) {
             int current = currentIdx == 0 ? launch : customers[currentIdx - 1];
+            List<SprScheduleChoice> choices = new ArrayList<>();
+            choices.add(new SprScheduleChoice(0, DroneSchedule.EMPTY));
             Map<Long, List<DroneSchedule>> byMask = schedulesByLaunchDAndMask[current][d];
-            for (int mask = 0; mask <= fullMask; mask++) {
-                if (mask == 0) {
-                    scheduleLookup[currentIdx][mask] = List.of(DroneSchedule.EMPTY);
-                    continue;
+            if (byMask != null) {
+                for (Map.Entry<Long, List<DroneSchedule>> entry : byMask.entrySet()) {
+                    long globalMask = entry.getKey();
+                    if ((globalMask & ~customerMask) != 0L) {
+                        continue;
+                    }
+                    int localMask = localMaskFromGlobal(globalMask, localBitByCustomer);
+                    if (localMask <= 0) {
+                        continue;
+                    }
+                    for (DroneSchedule schedule : entry.getValue()) {
+                        if (schedule == null || schedule.isEmpty()) {
+                            continue;
+                        }
+                        choices.add(new SprScheduleChoice(localMask, schedule));
+                    }
                 }
-                long globalMask = globalMaskByLocal[mask];
-                List<DroneSchedule> list = byMask == null ? null : byMask.get(globalMask);
-                scheduleLookup[currentIdx][mask] = list == null ? List.of() : list;
             }
+            scheduleChoicesByCurrent[currentIdx] = choices;
         }
 
         ArrayDeque<PartialSprLabel> queue = new ArrayDeque<>();
         Map<Long, List<PartialSprLabel>> frontier = new HashMap<>();
+        long[] insertedLabels = new long[1];
 
-        for (int mask = 0; mask <= fullMask; mask++) {
-            List<DroneSchedule> schedules = scheduleLookup[0][mask];
-            if (schedules.isEmpty()) {
+        for (SprScheduleChoice choice : scheduleChoicesByCurrent[0]) {
+            if (profile.truncated) {
+                break;
+            }
+            DroneSchedule schedule = choice.schedule;
+            double latest = schedule.latestStart;
+            if (latest + 1e-7 < launchThreshold) {
                 continue;
             }
-            for (DroneSchedule schedule : schedules) {
-                double latest = schedule.latestStart;
-                if (latest + 1e-7 < launchThreshold) {
-                    continue;
-                }
-                double time = schedule.makespan;
-                List<DroneSchedule> witnesses = schedule.isEmpty()
-                        ? List.of()
-                        : List.of(schedule);
-                PartialSprLabel label = new PartialSprLabel(0, mask, time, latest, witnesses);
-                insertSprLabel(frontier, queue, label);
-            }
+            double time = schedule.makespan;
+            List<DroneSchedule> witnesses = schedule.isEmpty()
+                    ? List.of()
+                    : List.of(schedule);
+            PartialSprLabel label = new PartialSprLabel(0, choice.localMask, time, latest, witnesses);
+            insertSprLabel(frontier, queue, label, insertedLabels, labelLimit, profile);
         }
 
-        while (!queue.isEmpty()) {
+        while (!queue.isEmpty() && !profile.truncated) {
             PartialSprLabel label = queue.pollFirst();
             if (!label.active) {
                 continue;
@@ -469,46 +502,49 @@ final class DroneScheduleEnumerator {
             }
 
             int rem = remaining;
-            while (rem != 0) {
+            while (rem != 0 && !profile.truncated) {
                 int nextBit = rem & -rem;
                 rem ^= nextBit;
                 int nextLocalIdx = Integer.numberOfTrailingZeros(nextBit);
                 int nextCustomer = customers[nextLocalIdx];
                 int nextIdx = nextLocalIdx + 1;
                 int remainingWithoutNext = remaining ^ nextBit;
-                for (int droneMask = remainingWithoutNext; ; droneMask = (droneMask - 1) & remainingWithoutNext) {
-                    List<DroneSchedule> schedules = scheduleLookup[nextIdx][droneMask];
-                    if (!schedules.isEmpty()) {
-                        double arrival = label.time + data.truckTime[current][nextCustomer];
-                        if (arrival <= data.deadline[nextCustomer] + 1e-7) {
-                            for (DroneSchedule schedule : schedules) {
-                                if (arrival > schedule.latestStart + 1e-7) {
-                                    continue;
-                                }
-                                double dwell = Math.max(data.truckService[nextCustomer], schedule.makespan);
-                                double latest = Math.min(label.latestStart, schedule.latestStart - arrival);
-                                latest = Math.min(latest, data.deadline[nextCustomer] - arrival);
-                                if (latest + 1e-7 < launchThreshold) {
-                                    continue;
-                                }
-                                double time = arrival + dwell;
-                                List<DroneSchedule> witnesses = schedule.isEmpty()
-                                        ? label.witnesses
-                                        : appendWitness(label.witnesses, schedule);
-                                PartialSprLabel next = new PartialSprLabel(nextIdx,
-                                        label.coveredMask | nextBit | droneMask, time, latest, witnesses);
-                                insertSprLabel(frontier, queue, next);
-                            }
-                        }
-                    }
-                    if (droneMask == 0) {
+                double arrival = label.time + data.truckTime[current][nextCustomer];
+                if (arrival > data.deadline[nextCustomer] + 1e-7) {
+                    continue;
+                }
+                for (SprScheduleChoice choice : scheduleChoicesByCurrent[nextIdx]) {
+                    if (profile.truncated) {
                         break;
                     }
+                    int droneMask = choice.localMask;
+                    if ((droneMask & ~remainingWithoutNext) != 0) {
+                        continue;
+                    }
+                    DroneSchedule schedule = choice.schedule;
+                    if (!schedule.isEmpty() && arrival > schedule.latestStart + 1e-7) {
+                        continue;
+                    }
+                    double dwell = Math.max(data.truckService[nextCustomer], schedule.makespan);
+                    double latest = Math.min(label.latestStart, schedule.latestStart - arrival);
+                    latest = Math.min(latest, data.deadline[nextCustomer] - arrival);
+                    if (latest + 1e-7 < launchThreshold) {
+                        continue;
+                    }
+                    double time = arrival + dwell;
+                    List<DroneSchedule> witnesses = schedule.isEmpty()
+                            ? label.witnesses
+                            : appendWitness(label.witnesses, schedule);
+                    PartialSprLabel next = new PartialSprLabel(nextIdx,
+                            label.coveredMask | nextBit | droneMask, time, latest, witnesses);
+                    insertSprLabel(frontier, queue, next, insertedLabels, labelLimit, profile);
                 }
             }
         }
 
-        profile.finish();
+        if (!profile.truncated) {
+            profile.finish();
+        }
         return profile;
     }
 
@@ -533,7 +569,17 @@ final class DroneScheduleEnumerator {
 
     private static boolean insertSprLabel(Map<Long, List<PartialSprLabel>> frontier,
                                           ArrayDeque<PartialSprLabel> queue,
-                                          PartialSprLabel candidate) {
+                                          PartialSprLabel candidate,
+                                          long[] insertedLabels,
+                                          long labelLimit,
+                                          MixedSprProfile profile) {
+        if (profile.truncated) {
+            return false;
+        }
+        if (labelLimit > 0 && insertedLabels[0] >= labelLimit) {
+            profile.truncated = true;
+            return false;
+        }
         long key = sprStateKey(candidate.currentIdx, candidate.coveredMask);
         List<PartialSprLabel> bucket = frontier.computeIfAbsent(key, k -> new ArrayList<>());
         for (PartialSprLabel old : bucket) {
@@ -556,6 +602,7 @@ final class DroneScheduleEnumerator {
         }
         bucket.add(candidate);
         queue.addLast(candidate);
+        insertedLabels[0]++;
         return true;
     }
 
@@ -701,6 +748,21 @@ final class DroneScheduleEnumerator {
         return out;
     }
 
+    private static int localMaskFromGlobal(long globalMask, int[] localBitByCustomer) {
+        int localMask = 0;
+        long remaining = globalMask;
+        while (remaining != 0L) {
+            int bit = Long.numberOfTrailingZeros(remaining);
+            int customer = bit + 1;
+            if (customer >= localBitByCustomer.length || localBitByCustomer[customer] == 0) {
+                return -1;
+            }
+            localMask |= localBitByCustomer[customer];
+            remaining &= remaining - 1;
+        }
+        return localMask;
+    }
+
     private static void addTruckState(List<TruckState> bucket, TruckState candidate) {
         for (TruckState old : bucket) {
             if (dominates(old, candidate)) {
@@ -821,6 +883,7 @@ final class DroneScheduleEnumerator {
 
     private static final class MixedSprProfile {
         final List<RouteOption>[] optionsByEnd;
+        boolean truncated;
 
         @SuppressWarnings("unchecked")
         MixedSprProfile(int n) {
@@ -917,6 +980,16 @@ final class DroneScheduleEnumerator {
             this.duration = duration;
             this.latestStart = latestStart;
             this.witnesses = witnesses;
+        }
+    }
+
+    private static final class SprScheduleChoice {
+        final int localMask;
+        final DroneSchedule schedule;
+
+        SprScheduleChoice(int localMask, DroneSchedule schedule) {
+            this.localMask = localMask;
+            this.schedule = schedule;
         }
     }
 
