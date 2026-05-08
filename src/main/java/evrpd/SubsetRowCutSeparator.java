@@ -166,6 +166,10 @@ final class SubsetRowCutSeparator {
                         uniformWeights(support.length, 7), 8, tolerance, config);
                 tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                         uniformWeights(support.length, 8), 9, tolerance, config);
+                tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                        uniformWeights(support.length, 9), 10, tolerance, config);
+                tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                        uniformWeights(support.length, 10), 11, tolerance, config);
                 for (int pivot = 0; pivot < support.length; pivot++) {
                     int[] mixedThirds = uniformWeights(support.length, 1);
                     mixedThirds[pivot] = 2;
@@ -201,6 +205,16 @@ final class SubsetRowCutSeparator {
                     mixedNinths[pivot] = 8;
                     tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                             mixedNinths, 9, tolerance, config);
+
+                    int[] mixedTenths = uniformWeights(support.length, 1);
+                    mixedTenths[pivot] = 9;
+                    tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                            mixedTenths, 10, tolerance, config);
+
+                    int[] mixedElevenths = uniformWeights(support.length, 1);
+                    mixedElevenths[pivot] = 10;
+                    tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                            mixedElevenths, 11, tolerance, config);
                 }
                 for (int pivotA = 0; pivotA < support.length; pivotA++) {
                     for (int pivotB = pivotA + 1; pivotB < support.length; pivotB++) {
@@ -245,6 +259,18 @@ final class SubsetRowCutSeparator {
                         pairNinths[pivotB] = 8;
                         tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                                 pairNinths, 9, tolerance, config);
+
+                        int[] pairTenths = uniformWeights(support.length, 1);
+                        pairTenths[pivotA] = 9;
+                        pairTenths[pivotB] = 9;
+                        tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                                pairTenths, 10, tolerance, config);
+
+                        int[] pairElevenths = uniformWeights(support.length, 1);
+                        pairElevenths[pivotA] = 10;
+                        pairElevenths[pivotB] = 10;
+                        tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                                pairElevenths, 11, tolerance, config);
                     }
                 }
             }
