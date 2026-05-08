@@ -298,7 +298,7 @@ final class PricingSolver {
                                      Set<String> forbiddenTruckArcs, Set<String> forbiddenDroneDispatches,
                                      Set<String> requiredTruckArcs, Set<String> requiredDroneDispatches,
                                      boolean proofMode) {
-        if (config.exactMode || proofMode || !config.useSplitBidirectional) {
+        if ((config.exactMode || !config.useSplitBidirectional) && !config.useSlotBidirectionalPricing) {
             return splitForwardExact(duals, master, existingSignatures,
                     forbiddenTruckArcs, forbiddenDroneDispatches,
                     requiredTruckArcs, requiredDroneDispatches, proofMode);
@@ -308,12 +308,24 @@ final class PricingSolver {
         if (config.useSlotBidirectionalPricing) {
             slotBidirectional = priceSlotBidirectional(duals, master, existingSignatures,
                     forbiddenTruckArcs, forbiddenDroneDispatches,
-                    requiredTruckArcs, requiredDroneDispatches, false);
+                    requiredTruckArcs, requiredDroneDispatches, proofMode);
             if (!slotBidirectional.columns.isEmpty()
                     && !slotBidirectional.interrupted
                     && !shouldRefineBidirectional(slotBidirectional)) {
                 return slotBidirectional;
             }
+            if (proofMode && slotBidirectional.provesNoNegativeColumns()) {
+                return slotBidirectional;
+            }
+            if (proofMode && !slotBidirectional.columns.isEmpty()) {
+                return slotBidirectional;
+            }
+        }
+
+        if (proofMode) {
+            return splitForwardExact(duals, master, existingSignatures,
+                    forbiddenTruckArcs, forbiddenDroneDispatches,
+                    requiredTruckArcs, requiredDroneDispatches, true);
         }
 
         PricingResult bidirectional = priceSplitInternal(duals, master, existingSignatures,
@@ -387,7 +399,7 @@ final class PricingSolver {
         Set<String> generatedSignatures = new HashSet<>();
 
         boolean interrupted = false;
-        double slotTimeLimitSeconds = slotBidirectionalTimeLimitSeconds();
+        double slotTimeLimitSeconds = slotBidirectionalTimeLimitSeconds(proofMode);
         for (int d = 0; d <= maxD; d++) {
             if (elapsed(start) > slotTimeLimitSeconds) {
                 stats.timeInterrupted = true;
@@ -405,7 +417,14 @@ final class PricingSolver {
 
         List<RouteColumn> pool = candidatePool.toSortedRoutes();
         stats.candidateRoutes = pool.size();
-        stats.provenNoNegative = false;
+        stats.provenNoNegative = pool.isEmpty()
+                && !interrupted
+                && !stats.timeInterrupted
+                && !stats.labelLimitHit
+                && !stats.scheduleLimitHit
+                && !stats.bucketTrimmed()
+                && !stats.neighborhoodTruncated
+                && stats.poolRejections == 0;
         List<RouteColumn> selected = pool.size() > config.columnsPerPricing
                 ? new ArrayList<>(pool.subList(0, config.columnsPerPricing))
                 : new ArrayList<>(pool);
@@ -413,8 +432,11 @@ final class PricingSolver {
         return new PricingResult(selected, interrupted || stats.timeInterrupted, pool, stats);
     }
 
-    private double slotBidirectionalTimeLimitSeconds() {
+    private double slotBidirectionalTimeLimitSeconds(boolean proofMode) {
         double base = config.pricingTimeLimitSeconds > 0.0 ? config.pricingTimeLimitSeconds : 1.0;
+        if (proofMode || config.exactMode) {
+            return Math.max(0.1, base);
+        }
         double cap = data.n <= 15 ? 2.0 : 1.0;
         return Math.max(0.1, Math.min(base, cap));
     }

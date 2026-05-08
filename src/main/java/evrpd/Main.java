@@ -344,7 +344,7 @@ public final class Main {
         System.out.println("  --no-stabilization     disable automatic smoothed-dual pricing");
         System.out.println("  --split-pricing        use explicit V/V' split-node pricing graph (experimental)");
         System.out.println("  --split-bidirectional  enable backward frontier expansion on split-pricing (experimental)");
-        System.out.println("  --slot-bidirectional   enable reference-style per-drone-slot bidirectional pre-pass");
+        System.out.println("  --slot-bidirectional   enable reference-style per-drone-slot bidirectional pricing/proof");
         System.out.println("  --stab-alpha A         smoothing weight on current duals, default 0.65");
         System.out.println("  --stab-min-alpha A     lower automatic smoothing alpha, default 0.35");
         System.out.println("  --stab-max-alpha A     upper automatic smoothing alpha, default 0.95");
