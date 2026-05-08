@@ -10,6 +10,12 @@ import java.util.List;
 import java.util.Set;
 
 final class SubsetRowCutSeparator {
+    private static final int MAX_SUPPORT_UNIVERSES = 128;
+    private static final int MAX_SUPPORT_ENUMERATIONS = 250_000;
+    private static final int EXACT_SUPPORT_UNIVERSE_SIZE = 16;
+    private static final int MAX_WEIGHT_DENOMINATOR = 11;
+    private static final long MAX_EXACT_WEIGHT_ASSIGNMENTS = 8_192L;
+
     private SubsetRowCutSeparator() {
     }
 
@@ -36,7 +42,7 @@ final class SubsetRowCutSeparator {
                     config);
         }
         if (config.useLimitedMemoryRankOne) {
-            if (!addExactTopPoolCandidates(data, values, existing, candidates, config)) {
+            if (!addUnrestrictedSupportCandidates(data, values, existing, candidates, config)) {
                 addGreedyOddCandidates(data, values, existing, candidates, config);
                 addGreedyWeightedCandidates(data, values, existing, candidates, config);
             }
@@ -106,25 +112,476 @@ final class SubsetRowCutSeparator {
         }
     }
 
-    private static boolean addExactTopPoolCandidates(InstanceData data,
-                                                     List<MasterProblem.SolutionValue> values,
-                                                     Set<String> existing,
-                                                     List<ScoredCut> candidates,
-                                                     SolverConfig config) {
-        int top = Math.min(data.n, Math.max(0, config.subsetRowGreedyTopCustomers));
+    private static boolean addUnrestrictedSupportCandidates(InstanceData data,
+                                                            List<MasterProblem.SolutionValue> values,
+                                                            Set<String> existing,
+                                                            List<ScoredCut> candidates,
+                                                            SolverConfig config) {
         int maxSize = Math.min(data.n, Math.max(3, config.subsetRowGreedyMaxSetSize));
         int minSize = Math.max(3, config.subsetRowMaxSetSize + 1);
-        if (top < minSize || top > 11 || maxSize < minSize) {
+        if (maxSize < minSize) {
             return false;
         }
-        int[] ranked = rankCustomers(values, data.n);
-        int[] pool = Arrays.copyOf(ranked, top);
-        for (int size = minSize; size <= maxSize; size++) {
-            int[] chosen = new int[size];
-            enumerateExactTopPoolCandidates(data, values, existing, candidates, pool, chosen,
-                    0, 0, size, config);
+        SupportSeparationContext context = buildSupportSeparationContext(data.n, values, minSize, maxSize, config);
+        Set<Long> seenSupports = new HashSet<>();
+        int[] budget = new int[]{MAX_SUPPORT_ENUMERATIONS};
+        boolean added = false;
+        for (SupportUniverse universe : context.universes) {
+            if (budget[0] <= 0) {
+                break;
+            }
+            int upper = Math.min(maxSize, universe.customers.length);
+            for (int size = minSize; size <= upper; size++) {
+                int[] chosen = new int[size];
+                added |= enumerateRouteSupportCandidates(data, values, existing, candidates,
+                        universe.customers, seenSupports, budget, chosen, 0, 0, size, config);
+                if (budget[0] <= 0) {
+                    break;
+                }
+            }
+        }
+        if (!added && context.rankedCustomers.length >= minSize) {
+            int fallbackSize = Math.min(context.rankedCustomers.length,
+                    Math.max(minSize, Math.min(data.n, EXACT_SUPPORT_UNIVERSE_SIZE)));
+            int[] fallback = Arrays.copyOf(context.rankedCustomers, fallbackSize);
+            for (int size = minSize; size <= Math.min(maxSize, fallback.length); size++) {
+                int[] chosen = new int[size];
+                added |= enumerateRouteSupportCandidates(data, values, existing, candidates,
+                        fallback, seenSupports, budget, chosen, 0, 0, size, config);
+                if (budget[0] <= 0) {
+                    break;
+                }
+            }
+        }
+        return added;
+    }
+
+    private static int[] routeCustomers(RouteColumn route) {
+        int[] out = new int[route.covered.cardinality()];
+        int p = 0;
+        for (int customer = route.covered.nextSetBit(1);
+             customer >= 0;
+             customer = route.covered.nextSetBit(customer + 1)) {
+            out[p++] = customer;
+        }
+        Arrays.sort(out);
+        return out;
+    }
+
+    private static SupportSeparationContext buildSupportSeparationContext(int n,
+                                                                          List<MasterProblem.SolutionValue> values,
+                                                                          int minSize,
+                                                                          int maxSize,
+                                                                          SolverConfig config) {
+        double[] customerScores = new double[n + 1];
+        double[][] pairScores = new double[n + 1][n + 1];
+        List<MasterProblem.SolutionValue> activeRoutes = new ArrayList<>();
+        for (MasterProblem.SolutionValue sv : values) {
+            if (sv.value <= 1e-9) {
+                continue;
+            }
+            activeRoutes.add(sv);
+            int[] customers = routeCustomers(sv.route);
+            for (int customer : customers) {
+                customerScores[customer] += sv.value;
+            }
+            for (int i = 0; i < customers.length; i++) {
+                for (int j = i + 1; j < customers.length; j++) {
+                    int a = customers[i];
+                    int b = customers[j];
+                    pairScores[a][b] += sv.value;
+                    pairScores[b][a] += sv.value;
+                }
+            }
+        }
+        activeRoutes.sort(Comparator.comparingDouble((MasterProblem.SolutionValue sv) -> sv.value).reversed());
+        int[] rankedCustomers = rankByScores(customerScores, n);
+
+        List<SupportUniverse> universes = new ArrayList<>();
+        Set<Long> seen = new HashSet<>();
+        int globalLimit = Math.min(n, Math.max(Math.max(config.subsetRowGreedyTopCustomers, maxSize),
+                EXACT_SUPPORT_UNIVERSE_SIZE));
+        addSupportUniverse(universes, seen, Arrays.copyOf(rankedCustomers, globalLimit),
+                customerScores, pairScores, minSize, "global-top");
+
+        int activeLimit = n;
+        addSupportUniverse(universes, seen, Arrays.copyOf(rankedCustomers, activeLimit),
+                customerScores, pairScores, minSize, "global-active");
+
+        int topRoutes = Math.min(activeRoutes.size(),
+                Math.max(12, Math.min(24, config.subsetRowGreedyTopCustomers + 6)));
+        List<int[]> routeSupports = new ArrayList<>();
+        for (int i = 0; i < topRoutes; i++) {
+            MasterProblem.SolutionValue sv = activeRoutes.get(i);
+            int[] routeSupport = rankUniverse(routeCustomers(sv.route), customerScores, pairScores);
+            routeSupports.add(routeSupport);
+            addSupportUniverse(universes, seen, routeSupport, customerScores, pairScores, minSize, "route");
+            for (int[] span : routeTruckSpans(sv.route, minSize, maxSize + 2, customerScores, pairScores)) {
+                addSupportUniverse(universes, seen, span, customerScores, pairScores, minSize, "route-span");
+            }
+        }
+        int unionLimit = n;
+        for (int i = 0; i < routeSupports.size(); i++) {
+            int[] left = routeSupports.get(i);
+            for (int j = i + 1; j < routeSupports.size(); j++) {
+                int[] union = rankUniverse(unionSorted(left, routeSupports.get(j)), customerScores, pairScores);
+                addSupportUniverse(universes, seen, union, customerScores, pairScores, minSize, "route-union");
+            }
+        }
+        for (int seed : rankedCustomers) {
+            if (customerScores[seed] <= 1e-9) {
+                continue;
+            }
+            int[] neighborhood = supportNeighborhood(seed, rankedCustomers, customerScores, pairScores, unionLimit);
+            addSupportUniverse(universes, seen, neighborhood, customerScores, pairScores, minSize, "pair-neighborhood");
+        }
+
+        universes.sort((a, b) -> {
+            int cmp = Double.compare(b.score, a.score);
+            return cmp != 0 ? cmp : Integer.compare(a.customers.length, b.customers.length);
+        });
+        if (universes.size() > MAX_SUPPORT_UNIVERSES) {
+            universes = new ArrayList<>(universes.subList(0, MAX_SUPPORT_UNIVERSES));
+        }
+        return new SupportSeparationContext(rankedCustomers, universes);
+    }
+
+    private static List<int[]> routeTruckSpans(RouteColumn route,
+                                               int minSize,
+                                               int maxSize,
+                                               double[] customerScores,
+                                               double[][] pairScores) {
+        List<Integer> stops = new ArrayList<>();
+        for (int idx = 1; idx < route.truckStops.size() - 1; idx++) {
+            int customer = route.truckStops.get(idx);
+            if (customer > 0) {
+                stops.add(customer);
+            }
+        }
+        List<int[]> spans = new ArrayList<>();
+        for (int start = 0; start < stops.size(); start++) {
+            List<Integer> span = new ArrayList<>();
+            for (int end = start; end < stops.size() && span.size() < maxSize; end++) {
+                span.add(stops.get(end));
+                if (span.size() >= minSize) {
+                    spans.add(rankUniverse(toSortedArray(span), customerScores, pairScores));
+                }
+            }
+        }
+        return spans;
+    }
+
+    private static void addSupportUniverse(List<SupportUniverse> universes,
+                                           Set<Long> seen,
+                                           int[] rawCustomers,
+                                           double[] customerScores,
+                                           double[][] pairScores,
+                                           int minSize,
+                                           String source) {
+        int[] customers = rankUniverse(rawCustomers, customerScores, pairScores);
+        if (customers.length < minSize) {
+            return;
+        }
+        long key = customerMask(customers);
+        if (seen.add(key)) {
+            universes.add(new SupportUniverse(customers,
+                    supportUniverseScore(customers, customerScores, pairScores), source));
+        }
+    }
+
+    private static int[] supportNeighborhood(int seed,
+                                             int[] rankedCustomers,
+                                             double[] customerScores,
+                                             double[][] pairScores,
+                                             int limit) {
+        int[] raw = new int[Math.min(limit, rankedCustomers.length)];
+        raw[0] = seed;
+        int p = 1;
+        for (int customer : rankedCustomers) {
+            if (customer == seed) {
+                continue;
+            }
+            raw[p++] = customer;
+            if (p >= raw.length) {
+                break;
+            }
+        }
+        Integer[] boxed = new Integer[p];
+        for (int i = 0; i < p; i++) {
+            boxed[i] = raw[i];
+        }
+        Arrays.sort(boxed, (a, b) -> {
+            double scoreA = (a == seed ? 1.0 : 0.0) + pairScores[seed][a] + 0.1 * customerScores[a];
+            double scoreB = (b == seed ? 1.0 : 0.0) + pairScores[seed][b] + 0.1 * customerScores[b];
+            int cmp = Double.compare(scoreB, scoreA);
+            return cmp != 0 ? cmp : Integer.compare(a, b);
+        });
+        int[] out = new int[p];
+        for (int i = 0; i < p; i++) {
+            out[i] = boxed[i];
+        }
+        return out;
+    }
+
+    private static int[] trimUniverse(int[] universe, int limit) {
+        if (universe.length <= limit) {
+            return universe;
+        }
+        return Arrays.copyOf(universe, limit);
+    }
+
+    private static int[] rankUniverse(int[] rawCustomers,
+                                      double[] customerScores,
+                                      double[][] pairScores) {
+        boolean[] seen = new boolean[customerScores.length];
+        List<Integer> customers = new ArrayList<>();
+        for (int customer : rawCustomers) {
+            if (customer > 0 && customer < seen.length && !seen[customer]) {
+                seen[customer] = true;
+                customers.add(customer);
+            }
+        }
+        customers.sort((a, b) -> {
+            double scoreA = customerScores[a] + pairScoreSum(a, customers, pairScores);
+            double scoreB = customerScores[b] + pairScoreSum(b, customers, pairScores);
+            int cmp = Double.compare(scoreB, scoreA);
+            return cmp != 0 ? cmp : Integer.compare(a, b);
+        });
+        int[] ranked = new int[customers.size()];
+        for (int i = 0; i < customers.size(); i++) {
+            ranked[i] = customers.get(i);
+        }
+        return ranked;
+    }
+
+    private static double supportUniverseScore(int[] customers,
+                                               double[] customerScores,
+                                               double[][] pairScores) {
+        double score = 0.0;
+        for (int i = 0; i < customers.length; i++) {
+            score += customerScores[customers[i]];
+            for (int j = i + 1; j < customers.length; j++) {
+                score += 0.25 * pairScores[customers[i]][customers[j]];
+            }
+        }
+        return score / (1.0 + 0.15 * customers.length);
+    }
+
+    private static double pairScoreSum(int customer,
+                                       List<Integer> customers,
+                                       double[][] pairScores) {
+        double score = 0.0;
+        for (int other : customers) {
+            if (other != customer) {
+                score += pairScores[customer][other];
+            }
+        }
+        return score;
+    }
+
+    private static int[] rankByScores(double[] scores, int n) {
+        Integer[] boxed = new Integer[n];
+        for (int i = 0; i < n; i++) {
+            boxed[i] = i + 1;
+        }
+        Arrays.sort(boxed, (a, b) -> {
+            int cmp = Double.compare(scores[b], scores[a]);
+            return cmp != 0 ? cmp : Integer.compare(a, b);
+        });
+        int[] ranked = new int[n];
+        for (int i = 0; i < n; i++) {
+            ranked[i] = boxed[i];
+        }
+        return ranked;
+    }
+
+    private static boolean enumerateRouteSupportCandidates(InstanceData data,
+                                                           List<MasterProblem.SolutionValue> values,
+                                                           Set<String> existing,
+                                                           List<ScoredCut> candidates,
+                                                           int[] universe,
+                                                           Set<Long> seenSupports,
+                                                           int[] budget,
+                                                           int[] chosen,
+                                                           int depth,
+                                                           int start,
+                                                           int size,
+                                                           SolverConfig config) {
+        if (budget[0] <= 0) {
+            return false;
+        }
+        if (depth == size) {
+            budget[0]--;
+            int[] support = Arrays.copyOf(chosen, chosen.length);
+            Arrays.sort(support);
+            if (!seenSupports.add(customerMask(support))) {
+                return false;
+            }
+            evaluateExactSupportTemplates(data, values, existing, candidates, support, config);
+            return true;
+        }
+        int remaining = size - depth - 1;
+        boolean added = false;
+        for (int idx = start; idx <= universe.length - remaining - 1; idx++) {
+            chosen[depth] = universe[idx];
+            added |= enumerateRouteSupportCandidates(data, values, existing, candidates, universe, seenSupports,
+                    budget, chosen, depth + 1, idx + 1, size, config);
+            if (budget[0] <= 0) {
+                break;
+            }
+        }
+        return added;
+    }
+
+    private static void evaluateExactSupportTemplates(InstanceData data,
+                                                      List<MasterProblem.SolutionValue> values,
+                                                      Set<String> existing,
+                                                      List<ScoredCut> candidates,
+                                                      int[] support,
+                                                      SolverConfig config) {
+        double tolerance = config.subsetRowViolationTolerance;
+        if ((support.length & 1) == 1) {
+            int[] unitWeights = new int[support.length];
+            Arrays.fill(unitWeights, 1);
+            SubsetRowCut cut = selectLimitedMemoryCut(data, values, support, unitWeights, 2, tolerance, config);
+            if (cut != null) {
+                addIfViolated(values, existing, candidates, cut, tolerance);
+            }
+        }
+        if (support.length >= 4) {
+            evaluateWeightedFamily(data, values, existing, candidates, support, tolerance, config);
+        }
+    }
+
+    private static void evaluateWeightedFamily(InstanceData data,
+                                               List<MasterProblem.SolutionValue> values,
+                                               Set<String> existing,
+                                               List<ScoredCut> candidates,
+                                               int[] support,
+                                               double tolerance,
+                                               SolverConfig config) {
+        Set<String> seenWeights = new HashSet<>();
+        for (int denominator = 3; denominator <= MAX_WEIGHT_DENOMINATOR; denominator++) {
+            if (exactWeightAssignmentsAllowed(support.length, denominator)) {
+                int[] weights = new int[support.length];
+                enumerateSystematicWeightedAssignments(data, values, existing, candidates, support,
+                        denominator, tolerance, config, weights, 0, seenWeights);
+            } else {
+                addStructuredWeightedAssignments(data, values, existing, candidates, support,
+                        denominator, tolerance, config, seenWeights);
+            }
+        }
+    }
+
+    private static boolean exactWeightAssignmentsAllowed(int supportSize, int denominator) {
+        long count = 1L;
+        for (int i = 0; i < supportSize; i++) {
+            count *= (denominator - 1L);
+            if (count > MAX_EXACT_WEIGHT_ASSIGNMENTS) {
+                return false;
+            }
         }
         return true;
+    }
+
+    private static void enumerateSystematicWeightedAssignments(InstanceData data,
+                                                               List<MasterProblem.SolutionValue> values,
+                                                               Set<String> existing,
+                                                               List<ScoredCut> candidates,
+                                                               int[] support,
+                                                               int denominator,
+                                                               double tolerance,
+                                                               SolverConfig config,
+                                                               int[] weights,
+                                                               int depth,
+                                                               Set<String> seenWeights) {
+        if (depth == weights.length) {
+            addWeightedTemplate(data, values, existing, candidates, support,
+                    Arrays.copyOf(weights, weights.length), denominator, tolerance, config, seenWeights);
+            return;
+        }
+        for (int weight = 1; weight < denominator; weight++) {
+            weights[depth] = weight;
+            enumerateSystematicWeightedAssignments(data, values, existing, candidates, support,
+                    denominator, tolerance, config, weights, depth + 1, seenWeights);
+        }
+    }
+
+    private static void addStructuredWeightedAssignments(InstanceData data,
+                                                         List<MasterProblem.SolutionValue> values,
+                                                         Set<String> existing,
+                                                         List<ScoredCut> candidates,
+                                                         int[] support,
+                                                         int denominator,
+                                                         double tolerance,
+                                                         SolverConfig config,
+                                                         Set<String> seenWeights) {
+        int n = support.length;
+        for (int weight = 1; weight < denominator; weight++) {
+            addWeightedTemplate(data, values, existing, candidates, support,
+                    uniformWeights(n, weight), denominator, tolerance, config, seenWeights);
+        }
+        for (int base = 1; base < denominator; base++) {
+            for (int pivotWeight = 1; pivotWeight < denominator; pivotWeight++) {
+                if (pivotWeight == base) {
+                    continue;
+                }
+                for (int pivot = 0; pivot < n; pivot++) {
+                    int[] weights = uniformWeights(n, base);
+                    weights[pivot] = pivotWeight;
+                    addWeightedTemplate(data, values, existing, candidates, support,
+                            weights, denominator, tolerance, config, seenWeights);
+                }
+                for (int pivotA = 0; pivotA < n; pivotA++) {
+                    for (int pivotB = pivotA + 1; pivotB < n; pivotB++) {
+                        int[] weights = uniformWeights(n, base);
+                        weights[pivotA] = pivotWeight;
+                        weights[pivotB] = pivotWeight;
+                        addWeightedTemplate(data, values, existing, candidates, support,
+                                weights, denominator, tolerance, config, seenWeights);
+                    }
+                }
+            }
+        }
+        for (int phase = 0; phase < denominator - 1; phase++) {
+            int[] forward = new int[n];
+            int[] reverse = new int[n];
+            for (int i = 0; i < n; i++) {
+                forward[i] = 1 + ((i + phase) % (denominator - 1));
+                reverse[n - i - 1] = forward[i];
+            }
+            addWeightedTemplate(data, values, existing, candidates, support,
+                    forward, denominator, tolerance, config, seenWeights);
+            addWeightedTemplate(data, values, existing, candidates, support,
+                    reverse, denominator, tolerance, config, seenWeights);
+        }
+    }
+
+    private static void addWeightedTemplate(InstanceData data,
+                                            List<MasterProblem.SolutionValue> values,
+                                            Set<String> existing,
+                                            List<ScoredCut> candidates,
+                                            int[] support,
+                                            int[] weights,
+                                            int denominator,
+                                            double tolerance,
+                                            SolverConfig config,
+                                            Set<String> seenWeights) {
+        String key = weightKey(weights, denominator);
+        if (!seenWeights.add(key)) {
+            return;
+        }
+        tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                weights, denominator, tolerance, config);
+    }
+
+    private static String weightKey(int[] weights, int denominator) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(denominator).append(':');
+        for (int weight : weights) {
+            sb.append(weight).append(',');
+        }
+        return sb.toString();
     }
 
     private static void enumerateExactTopPoolCandidates(InstanceData data,
@@ -436,51 +893,49 @@ final class SubsetRowCutSeparator {
                 addIfViolated(values, existing, candidates, new SubsetRowCut(chosen), tolerance);
             }
         }
-        if (chosen.length > 5) {
-            return;
-        }
         int size = chosen.length;
         int[] weights = new int[size];
-
-        Arrays.fill(weights, 2);
-        addRankOneTemplate(data, values, existing, candidates, chosen, weights, 3, config);
-
-        Arrays.fill(weights, 1);
-        for (int i = 0; i < size; i++) {
-            weights[i] = 2;
+        if (size <= 8) {
+            Arrays.fill(weights, 2);
             addRankOneTemplate(data, values, existing, candidates, chosen, weights, 3, config);
-            weights[i] = 1;
-        }
 
-        Arrays.fill(weights, 1);
-        for (int i = 0; i < size; i++) {
-            for (int j = i + 1; j < size; j++) {
+            Arrays.fill(weights, 1);
+            for (int i = 0; i < size; i++) {
                 weights[i] = 2;
-                weights[j] = 2;
                 addRankOneTemplate(data, values, existing, candidates, chosen, weights, 3, config);
                 weights[i] = 1;
-                weights[j] = 1;
             }
-        }
 
-        Arrays.fill(weights, 3);
-        addRankOneTemplate(data, values, existing, candidates, chosen, weights, 4, config);
+            Arrays.fill(weights, 1);
+            for (int i = 0; i < size; i++) {
+                for (int j = i + 1; j < size; j++) {
+                    weights[i] = 2;
+                    weights[j] = 2;
+                    addRankOneTemplate(data, values, existing, candidates, chosen, weights, 3, config);
+                    weights[i] = 1;
+                    weights[j] = 1;
+                }
+            }
 
-        Arrays.fill(weights, 1);
-        for (int i = 0; i < size; i++) {
-            weights[i] = 3;
+            Arrays.fill(weights, 3);
             addRankOneTemplate(data, values, existing, candidates, chosen, weights, 4, config);
-            weights[i] = 1;
-        }
 
-        Arrays.fill(weights, 1);
-        for (int i = 0; i < size; i++) {
-            for (int j = i + 1; j < size; j++) {
+            Arrays.fill(weights, 1);
+            for (int i = 0; i < size; i++) {
                 weights[i] = 3;
-                weights[j] = 3;
                 addRankOneTemplate(data, values, existing, candidates, chosen, weights, 4, config);
                 weights[i] = 1;
-                weights[j] = 1;
+            }
+
+            Arrays.fill(weights, 1);
+            for (int i = 0; i < size; i++) {
+                for (int j = i + 1; j < size; j++) {
+                    weights[i] = 3;
+                    weights[j] = 3;
+                    addRankOneTemplate(data, values, existing, candidates, chosen, weights, 4, config);
+                    weights[i] = 1;
+                    weights[j] = 1;
+                }
             }
         }
     }
@@ -728,7 +1183,8 @@ final class SubsetRowCutSeparator {
             return incumbent.violation + 1e-9 >= targetViolation ? incumbent : null;
         }
         if (universe.length > 11) {
-            return null;
+            return branchAndBoundMemory(values, chosen, weights, denominator,
+                    targetViolation, universe, incumbent);
         }
         int incumbentExtraCount = incumbent == null ? universe.length
                 : Math.max(0, incumbent.memory.length - chosen.length);
@@ -741,6 +1197,62 @@ final class SubsetRowCutSeparator {
             }
         }
         return null;
+    }
+
+    private static MemoryCandidate branchAndBoundMemory(List<MasterProblem.SolutionValue> values,
+                                                        int[] chosen,
+                                                        int[] weights,
+                                                        int denominator,
+                                                        double targetViolation,
+                                                        int[] universe,
+                                                        MemoryCandidate incumbent) {
+        MemoryCandidate[] best = new MemoryCandidate[]{incumbent};
+        List<Integer> extras = new ArrayList<>();
+        branchAndBoundMemory(values, chosen, weights, denominator, targetViolation,
+                universe, 0, extras, best);
+        return best[0];
+    }
+
+    private static void branchAndBoundMemory(List<MasterProblem.SolutionValue> values,
+                                             int[] chosen,
+                                             int[] weights,
+                                             int denominator,
+                                             double targetViolation,
+                                             int[] universe,
+                                             int index,
+                                             List<Integer> extras,
+                                             MemoryCandidate[] best) {
+        int bestExtraCount = best[0] == null ? Integer.MAX_VALUE
+                : Math.max(0, best[0].memory.length - chosen.length);
+        if (extras.size() >= bestExtraCount) {
+            return;
+        }
+
+        int[] currentMemory = mergeSupportWithExtras(chosen, extras);
+        MemoryCandidate current = evaluateMemory(values, chosen, weights, denominator, currentMemory);
+        if (current.violation + 1e-9 >= targetViolation) {
+            if (best[0] == null || betterMemory(current, best[0], targetViolation)) {
+                best[0] = current;
+            }
+            return;
+        }
+        if (index >= universe.length) {
+            return;
+        }
+
+        int[] optimisticMemory = mergeSupportWithExtrasAndSuffix(chosen, extras, universe, index);
+        MemoryCandidate optimistic = evaluateMemory(values, chosen, weights, denominator, optimisticMemory);
+        if (optimistic.violation + 1e-9 < targetViolation) {
+            return;
+        }
+
+        branchAndBoundMemory(values, chosen, weights, denominator, targetViolation,
+                universe, index + 1, extras, best);
+
+        extras.add(universe[index]);
+        branchAndBoundMemory(values, chosen, weights, denominator, targetViolation,
+                universe, index + 1, extras, best);
+        extras.remove(extras.size() - 1);
     }
 
     private static MemoryCandidate exactMemoryAtCardinality(List<MasterProblem.SolutionValue> values,
@@ -787,33 +1299,46 @@ final class SubsetRowCutSeparator {
                                              MemorySearchContext context,
                                              MemoryCandidate incumbent,
                                              SolverConfig config) {
-        int extraLimit = Math.min(context.rankedExtras.length,
-                Math.max(0, config.subsetRowMemoryCandidatePool));
         boolean[] selected = new boolean[context.inCore.length];
-        int count = 0;
-        for (int i = 0; i < extraLimit; i++) {
-            int customer = context.rankedExtras[i];
-            if (!selected[customer]) {
-                selected[customer] = true;
-                count++;
+        List<Integer> ordered = new ArrayList<>();
+        for (int customer : context.searchExtras) {
+            appendMemoryCustomer(ordered, selected, context.inCore, customer);
+        }
+        for (int[] memory : context.routeSeedMemories) {
+            for (int customer : memory) {
+                appendMemoryCustomer(ordered, selected, context.inCore, customer);
+            }
+        }
+        for (int[] memory : context.routeUnionSeedMemories) {
+            for (int customer : memory) {
+                appendMemoryCustomer(ordered, selected, context.inCore, customer);
             }
         }
         if (incumbent != null) {
             for (int customer : incumbent.memory) {
-                if (!context.inCore[customer] && !selected[customer]) {
-                    selected[customer] = true;
-                    count++;
-                }
+                appendMemoryCustomer(ordered, selected, context.inCore, customer);
             }
         }
-        int[] universe = new int[count];
-        int p = 0;
         for (int customer = 1; customer < selected.length; customer++) {
-            if (selected[customer]) {
-                universe[p++] = customer;
+            if (!context.inCore[customer]) {
+                appendMemoryCustomer(ordered, selected, context.inCore, customer);
             }
+        }
+        int[] universe = new int[ordered.size()];
+        for (int i = 0; i < ordered.size(); i++) {
+            universe[i] = ordered.get(i);
         }
         return universe;
+    }
+
+    private static void appendMemoryCustomer(List<Integer> ordered,
+                                             boolean[] selected,
+                                             boolean[] inCore,
+                                             int customer) {
+        if (customer > 0 && customer < selected.length && !inCore[customer] && !selected[customer]) {
+            selected[customer] = true;
+            ordered.add(customer);
+        }
     }
 
     private static int[] mergeSupportWithMaskedExtras(int[] chosen,
@@ -852,6 +1377,12 @@ final class SubsetRowCutSeparator {
                 addSeed(seeds, seen, mergeSupportWithExplicitExtras(chosen,
                         context.rankedExtras[i], context.rankedExtras[j]));
             }
+        }
+        for (int[] memory : context.routeSeedMemories) {
+            addSeed(seeds, seen, memory);
+        }
+        for (int[] memory : context.routeUnionSeedMemories) {
+            addSeed(seeds, seen, memory);
         }
         addSeed(seeds, seen, allCustomers(n));
         return seeds;
@@ -949,7 +1480,111 @@ final class SubsetRowCutSeparator {
         for (int i = 0; i < ranked.size(); i++) {
             rankedExtras[i] = ranked.get(i);
         }
-        return new MemorySearchContext(inCore, rankedExtras);
+        int[] searchExtras = memorySearchOrder(scores, inCore);
+        List<int[]> routeSeeds = new ArrayList<>();
+        List<int[]> routeUnionSeeds = new ArrayList<>();
+        Set<Long> seenSeeds = new HashSet<>();
+        List<MasterProblem.SolutionValue> rankedRoutes = new ArrayList<>(values);
+        rankedRoutes.sort(Comparator.comparingDouble((MasterProblem.SolutionValue sv) -> sv.value).reversed());
+        int topRoutes = Math.min(rankedRoutes.size(), 12);
+        for (int i = 0; i < topRoutes; i++) {
+            MasterProblem.SolutionValue sv = rankedRoutes.get(i);
+            if (sv.value <= 1e-9) {
+                continue;
+            }
+            int[] memory = routeMemorySeed(sv.route, inCore, chosen);
+            if (memory.length <= chosen.length) {
+                continue;
+            }
+            long key = customerMask(memory);
+            if (seenSeeds.add(key)) {
+                routeSeeds.add(memory);
+            }
+        }
+        for (int i = 0; i < topRoutes; i++) {
+            MasterProblem.SolutionValue left = rankedRoutes.get(i);
+            if (left.value <= 1e-9) {
+                continue;
+            }
+            int[] leftMemory = routeMemorySeed(left.route, inCore, chosen);
+            for (int j = i + 1; j < topRoutes; j++) {
+                MasterProblem.SolutionValue right = rankedRoutes.get(j);
+                if (right.value <= 1e-9) {
+                    continue;
+                }
+                int[] union = unionSorted(leftMemory, routeMemorySeed(right.route, inCore, chosen));
+                if (union.length <= chosen.length) {
+                    continue;
+                }
+                long key = customerMask(union);
+                if (seenSeeds.add(key)) {
+                    routeUnionSeeds.add(union);
+                }
+            }
+        }
+        sortMemorySeeds(routeSeeds, inCore, scores);
+        sortMemorySeeds(routeUnionSeeds, inCore, scores);
+        return new MemorySearchContext(inCore, rankedExtras, searchExtras, scores,
+                routeSeeds.toArray(new int[0][]),
+                routeUnionSeeds.toArray(new int[0][]));
+    }
+
+    private static int[] memorySearchOrder(double[] scores, boolean[] inCore) {
+        List<Integer> customers = new ArrayList<>();
+        for (int customer = 1; customer < scores.length; customer++) {
+            if (!inCore[customer]) {
+                customers.add(customer);
+            }
+        }
+        customers.sort((a, b) -> {
+            int cmp = Double.compare(scores[a], scores[b]);
+            return cmp != 0 ? cmp : Integer.compare(a, b);
+        });
+        int[] out = new int[customers.size()];
+        for (int i = 0; i < customers.size(); i++) {
+            out[i] = customers.get(i);
+        }
+        return out;
+    }
+
+    private static void sortMemorySeeds(List<int[]> memories,
+                                        boolean[] inCore,
+                                        double[] scores) {
+        memories.sort((a, b) -> {
+            int cmp = Double.compare(memorySeedScore(b, inCore, scores), memorySeedScore(a, inCore, scores));
+            if (cmp != 0) {
+                return cmp;
+            }
+            cmp = Integer.compare(a.length, b.length);
+            if (cmp != 0) {
+                return cmp;
+            }
+            return Long.compare(customerMask(a), customerMask(b));
+        });
+    }
+
+    private static double memorySeedScore(int[] memory,
+                                          boolean[] inCore,
+                                          double[] scores) {
+        double score = 0.0;
+        for (int customer : memory) {
+            if (customer > 0 && customer < scores.length && !inCore[customer]) {
+                score += scores[customer];
+            }
+        }
+        return score;
+    }
+
+    private static int[] routeMemorySeed(RouteColumn route, boolean[] inCore, int[] chosen) {
+        List<Integer> extras = new ArrayList<>();
+        for (int customer = route.covered.nextSetBit(1);
+             customer >= 0;
+             customer = route.covered.nextSetBit(customer + 1)) {
+            if (!inCore[customer]) {
+                extras.add(customer);
+            }
+        }
+        return mergeSupportWithExtras(chosen, extras);
     }
 
     private static int[] rankCustomers(List<MasterProblem.SolutionValue> values, int n) {
@@ -986,6 +1621,29 @@ final class SubsetRowCutSeparator {
         return dedupeSorted(memory);
     }
 
+    private static int[] mergeSupportWithExtras(int[] chosen, List<Integer> extras) {
+        int[] memory = Arrays.copyOf(chosen, chosen.length + extras.size());
+        for (int i = 0; i < extras.size(); i++) {
+            memory[chosen.length + i] = extras.get(i);
+        }
+        Arrays.sort(memory);
+        return dedupeSorted(memory);
+    }
+
+    private static int[] mergeSupportWithExtrasAndSuffix(int[] chosen, List<Integer> extras,
+                                                         int[] universe, int suffixStart) {
+        int[] memory = Arrays.copyOf(chosen, chosen.length + extras.size() + (universe.length - suffixStart));
+        int p = chosen.length;
+        for (int customer : extras) {
+            memory[p++] = customer;
+        }
+        for (int idx = suffixStart; idx < universe.length; idx++) {
+            memory[p++] = universe[idx];
+        }
+        Arrays.sort(memory);
+        return dedupeSorted(memory);
+    }
+
     private static int[] mergeSupportWithExplicitExtras(int[] chosen, int... extras) {
         int[] memory = Arrays.copyOf(chosen, chosen.length + extras.length);
         for (int i = 0; i < extras.length; i++) {
@@ -1006,6 +1664,13 @@ final class SubsetRowCutSeparator {
             }
         }
         return Arrays.copyOf(values, write);
+    }
+
+    private static int[] unionSorted(int[] a, int[] b) {
+        int[] merged = Arrays.copyOf(a, a.length + b.length);
+        System.arraycopy(b, 0, merged, a.length, b.length);
+        Arrays.sort(merged);
+        return dedupeSorted(merged);
     }
 
     private static int[] uniformWeights(int n, int weight) {
@@ -1073,10 +1738,43 @@ final class SubsetRowCutSeparator {
     private static final class MemorySearchContext {
         final boolean[] inCore;
         final int[] rankedExtras;
+        final int[] searchExtras;
+        final double[] scores;
+        final int[][] routeSeedMemories;
+        final int[][] routeUnionSeedMemories;
 
-        MemorySearchContext(boolean[] inCore, int[] rankedExtras) {
+        MemorySearchContext(boolean[] inCore, int[] rankedExtras,
+                            int[] searchExtras, double[] scores,
+                            int[][] routeSeedMemories,
+                            int[][] routeUnionSeedMemories) {
             this.inCore = inCore;
             this.rankedExtras = rankedExtras;
+            this.searchExtras = searchExtras;
+            this.scores = scores;
+            this.routeSeedMemories = routeSeedMemories;
+            this.routeUnionSeedMemories = routeUnionSeedMemories;
+        }
+    }
+
+    private static final class SupportUniverse {
+        final int[] customers;
+        final double score;
+        final String source;
+
+        SupportUniverse(int[] customers, double score, String source) {
+            this.customers = customers;
+            this.score = score;
+            this.source = source;
+        }
+    }
+
+    private static final class SupportSeparationContext {
+        final int[] rankedCustomers;
+        final List<SupportUniverse> universes;
+
+        SupportSeparationContext(int[] rankedCustomers, List<SupportUniverse> universes) {
+            this.rankedCustomers = rankedCustomers;
+            this.universes = universes;
         }
     }
 }
