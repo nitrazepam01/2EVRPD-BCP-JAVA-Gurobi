@@ -93,13 +93,9 @@ public final class Main {
                 c.useSubsetRowCuts = true;
                 c.useLimitedMemoryRankOne = true;
             } else if ("--lm-r1c-full".equals(a)) {
-                c.useSubsetRowCuts = true;
-                c.useLimitedMemoryRankOne = true;
-                c.subsetRowSupportUniverseLimit = Math.max(c.subsetRowSupportUniverseLimit, 1024);
-                c.subsetRowSupportEnumerationLimit = Math.max(c.subsetRowSupportEnumerationLimit, 1_000_000);
-                c.subsetRowExactSupportUniverseSize = Math.max(c.subsetRowExactSupportUniverseSize, 20);
-                c.subsetRowRouteTopRoutes = Math.max(c.subsetRowRouteTopRoutes, 48);
-                c.subsetRowSupportNeighborhoodLimit = Math.max(c.subsetRowSupportNeighborhoodLimit, 48);
+                c.enableFullLimitedMemoryRankOne();
+            } else if ("--lm-r1c-unbounded".equals(a)) {
+                c.enableUnboundedLimitedMemoryRankOne();
             } else if ("--sr-cuts".equals(a) && i + 1 < args.length) {
                 c.subsetRowMaxCutsPerRound = Integer.parseInt(args[++i]);
             } else if ("--sr-per-customer".equals(a) && i + 1 < args.length) {
@@ -235,6 +231,9 @@ public final class Main {
                 c.heuristicP = Integer.parseInt(args[++i]);
             }
         }
+        if (c.exactMode && c.useLimitedMemoryRankOne && !c.useLmR1cFullBudget) {
+            c.enableFullLimitedMemoryRankOne();
+        }
         return c;
     }
 
@@ -313,7 +312,8 @@ public final class Main {
         System.out.println("  --arcc-rhs-q           use legacy RHS ceil(sum q_i / Q) for compatibility");
         System.out.println("  --r1c                  enable subset-row rank-one cuts");
         System.out.println("  --lm-r1c               enable limited-memory rank-one cut mode");
-        System.out.println("  --lm-r1c-full          enable unrestricted lm-R1C separation budgets");
+        System.out.println("  --lm-r1c-full          enable wide-budget lm-R1C support/memory separation");
+        System.out.println("  --lm-r1c-unbounded     remove lm-R1C support/memory caps for audit runs");
         System.out.println("  --sr-cuts N            max subset-row cuts per round, default 30");
         System.out.println("  --sr-per-customer N    max subset-row cuts per customer per round, default unlimited");
         System.out.println("  --sr-total N           max total subset-row cuts at a node, default unlimited");

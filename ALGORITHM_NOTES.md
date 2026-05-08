@@ -123,7 +123,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
   - lm-R1C separator 现在默认以 full-memory 违约量为目标来缩减 `M`，不再默认接受 `85%` retention 的近似阈值；`subsetRowMemoryRetention` 仍保留为内部兼容参数，但 paper-faithful mainline 默认是 `1.0`。
   - `--lm-r1c` 模式下，odd `1/2` subset-row family 现在也会走同一条 limited-memory `M` 搜索路径，不再作为 plain robust SR cut 直接注入。这样该模式下的整个 rank-one family 都统一回到 `alpha(C,M,rho,P)` 风格。
   - separator 端不再只做 `M = V` 后的首次保-violation 贪删，也不再只试 `C + top1/top2`。现在会先根据当前 LP 解给 `M \\ C` 候选客户打分，生成一批 prefix/pair memory seeds，然后做 prune 和少量 swap 局部搜索；对较小的候选 extra 集，还会在 `top-ranked extras + incumbent extras` 上做一次受限精确搜索，进一步逼近“minimal memory set”。该 exact memory-search 的 universe 上限现在也同步抬到 `11`，与 restricted exact support separation 的 top pool 口径一致；同时 exact memory-search 已改成按 extra-memory cardinality 逐层枚举，并且只枚举到当前 incumbent 的 extra-memory 大小为止，不再平铺更大的 cardinality 层。这让“找最小 memory set”的实现语义更接近论文表述，也避免了无意义的搜索层数。
-  - 在 `--lm-r1c` 模式下，separator 已从 top-pool / sliding-window 路径推进到 unrestricted-support 主干：support universe 来自全局 LP 分数、活跃 route support、truck span、route union、pair-neighborhood，并在同轮做 support 去重。每个 support 会测试 odd `1/2` family 和 denominator 到 `--sr-max-denom` 的 weighted family；小组合做 exact weight enumeration，超过 `--sr-weight-budget` 后走 uniform、single/double pivot 和 phase pattern 的结构化族。新增 `--lm-r1c-full` 会提高 support universe、support 枚举、route seed 和 neighborhood 预算；`--exact` 自动启用这条 full-budget 路径。
+  - 在 `--lm-r1c` 模式下，separator 已从 top-pool / sliding-window 路径推进到 unrestricted-support 主干：support universe 来自全局 LP 分数、活跃 route support、truck span、route union、pair-neighborhood，并在同轮做 support 去重。每个 support 会测试 odd `1/2` family 和 denominator 到 `--sr-max-denom` 的 weighted family；小组合做 exact weight enumeration，超过 `--sr-weight-budget` 后走 uniform、single/double pivot 和 phase pattern 的结构化族。`--lm-r1c-full` 会提高 support universe、support 枚举、route seed 和 neighborhood 预算；`--lm-r1c-unbounded` 去掉 support/memory caps，作为慢速审计路径；`--exact --lm-r1c` 自动归一到 full-budget 路径。
   - 扩大的 exact-top-pool family 现在会在“本轮一旦见到某个 key 就立刻登记”这一层做同轮去重，避免同一个 cut key 因 support / weight / memory 搜索路径不同而被反复评估或在候选列表里重复堆积。
   - lm-R1C 的 label dominance 已按 residue 的安全方向修正：更小的 residue 表示未来更不容易额外增加 `alpha`，因此只有 residue 分量不更大的 label 才允许支配另一个 label。此前相反方向虽然更激进，但不符合 `alpha(C,M,rho,P)` 的单调性。
   - Master、label pricing 和 Gurobi LP-proof pricing 都计入该 cut 的精确 route 系数/对偶；label pricing 使用新增覆盖前后的 `floor(count/2)` 差值更新 reduced cost。
@@ -295,7 +295,7 @@ run.bat 2E-VRP-D_instances\25_customers\Cardiff25_04.txt --time 900 --node-time 
   - `Cardiff25_09.txt`：`Primal/Dual 2055.216667`，`Elapsed 255.82s`
   - `Cardiff25_10.txt`：`Primal/Dual 2217.116667`，`Elapsed 537.92s`
   - `Cardiff25_11.txt`：`Primal/Dual 2051.116667`，`Elapsed 90.26s`
-  - `Cardiff25_12.txt`：在 ARCC 修正后，full-tree 到 `Nodes 2`、`Best processed bound 4638.181485`，但 `Primal 4900.533333` 仍未闭合；`--spr-exact-customers 7` 可把 schedule 数降到 `1569`、`sprPruned=115`，但 root-only 仍在 `675.62s` 时因 node time limit 未证明。
+  - `Cardiff25_12.txt`：mixed-SPR / ARCC / reserve-proof 修正后，root-only `--r1c` 路径可证明到 `Primal/Dual 4775.933333`，约 `63s`。
   - `Cardiff25_13.txt`：`Primal/Dual 2248.633333`，`Elapsed 175.35s`
   - `Cardiff25_14.txt`：修正 SPR launch-duration 比较式与 ARCC 右端分母后，`Primal/Dual 2530.683333`，`Elapsed 629.58s`
   - `Cardiff25_15.txt`：`Primal/Dual 2871.600000`，`Elapsed 58.83s`
@@ -306,10 +306,8 @@ run.bat 2E-VRP-D_instances\25_customers\Cardiff25_04.txt --time 900 --node-time 
   - `Cardiff25_20.txt`：`Primal/Dual 2816.633333`，`Elapsed 206.07s`
   - `benchmark25.ps1` 默认保持 `-MaxTime 180 -NodeTime 130 -PricingTime 20`；旧 `benchmark_logs_180s_v16` 中的 `Cardiff25_02` 记录来自数据修正前，不再作为该实例基线。
 
-继续优化应优先做：
+后续若继续扩展，优先方向已经从“补核心结构”转为“更大规模 benchmark 和性能复核”：
 
-1. 收尾 `Cardiff25_12`：它仍是当前 25 客户唯一未闭合实例。
-2. 为 `PricingSolver` 增加 bucket graph 和更强 dominance。
-3. 完整实现论文中 truck+drone 混合 partial route 的 SPR criterion，并决定是否替换默认的 truck-only sufficient path。
-4. 为 `Cardiff25_12` 引入更接近论文的割与定价强化，例如完整 lm-R1C / 更强 bucket-arc elimination。
-5. 做 route enumeration by inspection，用已知可改善 route pool 直接结束 pricing。
+1. 复核 `Cardiff25_14` 在当前 paper-default ARCC 主线上的历史证明。
+2. 做 40/50 客户批量 benchmark 和参数调优。
+3. 继续压缩 `--slot-bidirectional` 与 `--lm-r1c-unbounded` 的运行时间。

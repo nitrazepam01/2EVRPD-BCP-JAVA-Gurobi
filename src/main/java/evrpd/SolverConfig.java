@@ -39,6 +39,7 @@ final class SolverConfig {
     boolean useArcc = true;
     boolean useSubsetRowCuts = false;
     boolean useLimitedMemoryRankOne = false;
+    boolean useLmR1cFullBudget = false;
     boolean useSprPruning = true;
     int subsetRowMaxCutsPerRound = 30;
     int subsetRowMaxCutsPerCustomerPerRound = 0;
@@ -146,6 +147,7 @@ final class SolverConfig {
         c.useArcc = useArcc;
         c.useSubsetRowCuts = useSubsetRowCuts;
         c.useLimitedMemoryRankOne = useLimitedMemoryRankOne;
+        c.useLmR1cFullBudget = useLmR1cFullBudget;
         c.useSprPruning = useSprPruning;
         c.subsetRowMaxCutsPerRound = subsetRowMaxCutsPerRound;
         c.subsetRowMaxCutsPerCustomerPerRound = subsetRowMaxCutsPerCustomerPerRound;
@@ -226,5 +228,33 @@ final class SolverConfig {
         c.labelLimitPerPricing = Integer.MAX_VALUE;
         c.pricingPoolMultiplier = Math.max(1, pricingPoolMultiplier);
         return c;
+    }
+
+    void enableFullLimitedMemoryRankOne() {
+        useSubsetRowCuts = true;
+        useLimitedMemoryRankOne = true;
+        useLmR1cFullBudget = true;
+        subsetRowSupportUniverseLimit = Math.max(subsetRowSupportUniverseLimit, 1024);
+        subsetRowSupportEnumerationLimit = Math.max(subsetRowSupportEnumerationLimit, 1_000_000);
+        subsetRowExactSupportUniverseSize = Math.max(subsetRowExactSupportUniverseSize, 20);
+        subsetRowRouteTopRoutes = Math.max(subsetRowRouteTopRoutes, 48);
+        subsetRowSupportNeighborhoodLimit = Math.max(subsetRowSupportNeighborhoodLimit, 48);
+        subsetRowMaxWeightDenominator = Math.max(subsetRowMaxWeightDenominator, 11);
+    }
+
+    void enableUnboundedLimitedMemoryRankOne() {
+        enableFullLimitedMemoryRankOne();
+        subsetRowSupportUniverseLimit = 0;
+        subsetRowSupportEnumerationLimit = 0;
+        subsetRowExactSupportUniverseSize = 0;
+        subsetRowExactMemoryUniverseSize = 0;
+        subsetRowRouteTopRoutes = 0;
+        subsetRowSupportNeighborhoodLimit = 0;
+        subsetRowGreedyMaxSetSize = Integer.MAX_VALUE;
+        subsetRowGreedyTopCustomers = Integer.MAX_VALUE;
+        subsetRowMemoryCandidatePool = 0;
+        subsetRowMemorySeedPrefixes = 0;
+        subsetRowMemorySwapRounds = Math.max(subsetRowMemorySwapRounds, 4);
+        subsetRowExactWeightAssignmentLimit = Long.MAX_VALUE;
     }
 }

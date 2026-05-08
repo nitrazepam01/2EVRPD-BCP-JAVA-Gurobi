@@ -72,6 +72,8 @@ Useful tuning options:
 --r1c             optional subset-row rank-one cuts
 --lm-r1c          optional limited-memory rank-one cuts
 --lm-r1c-full     wider-budget lm-R1C support/memory separation
+--lm-r1c-unbounded
+                  remove lm-R1C support/memory caps for audit runs
 --sr-cuts N       max subset-row cuts per round when --r1c is enabled
 --sr-per-customer N
                   max subset-row cuts per customer per round; 0 means unlimited
@@ -158,7 +160,7 @@ Notes:
 - The restricted exact memory-set search is now aligned with the restricted exact support search: both can work on candidate universes up to size 11 before falling back to the heuristic path. The exact memory search now enumerates by cardinality rather than by a flat mask scan, and it stops at the incumbent extra-memory cardinality instead of scanning larger layers that cannot improve the memory size. This is closer to a minimal-memory-set search and avoids the earlier slowdown.
 - The separator now treats cut keys as seen for the whole separation round as soon as a candidate is generated, so the expanded exact-top-pool family does not repeatedly reevaluate identical cuts along multiple generation paths.
 - In `--lm-r1c` mode, odd `1/2` subset-row templates are now also routed through the same limited-memory `M` search instead of being injected as plain robust SR cuts. This makes the whole rank-one family in that mode structurally consistent with the limited-memory path.
-- The separator now uses a systematic support-universe generator in `--lm-r1c` mode: global LP-scored customers, active route supports, contiguous truck spans, route unions, and pair-neighborhood universes are all searched with same-round support deduplication. `--lm-r1c-full` raises these budgets for a more complete unrestricted separation pass, and `--exact` enables that full-budget path automatically.
+- The separator now uses a systematic support-universe generator in `--lm-r1c` mode: global LP-scored customers, active route supports, contiguous truck spans, route unions, and pair-neighborhood universes are all searched with same-round support deduplication. `--lm-r1c-full` raises the practical support/memory budgets, `--lm-r1c-unbounded` removes those caps for audit runs, and `--exact --lm-r1c` normalizes to the full-budget path automatically.
 - Weighted families are no longer limited to hand-picked small templates. For each support, the separator scans denominators up to `--sr-max-denom` (default 11), exhaustively enumerates feasible weight assignments when the assignment count is under `--sr-weight-budget`, and otherwise uses structured uniform, pivot, pair-pivot, and phase-pattern families. All accepted candidates still route through the same limited-memory `M` search.
 - lm-R1C label dominance now compares residues in the safe direction for future `alpha(C,M,rho,P)` growth: a label can dominate another one only if it carries no larger residue on any active limited-memory cut. This avoids pruning labels that are cheaper now but would accumulate more future rank-one coefficient.
 - An enumerated route inspection pool is available with `--inspection`; it is kept off by default because the current Cardiff25_01 benchmark is better with direct staged pricing.

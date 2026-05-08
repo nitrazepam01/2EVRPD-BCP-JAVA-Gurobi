@@ -1056,7 +1056,7 @@ final class SubsetRowCutSeparator {
             return null;
         }
         double targetViolation = targetViolation(fullCandidate.violation, tolerance, config);
-        MemorySearchContext context = buildMemorySearchContext(data.n, values, chosen);
+        MemorySearchContext context = buildMemorySearchContext(data.n, values, chosen, config);
         List<int[]> seeds = buildSeedMemories(data.n, chosen, context, config);
         MemoryCandidate best = fullCandidate;
         for (int[] seed : seeds) {
@@ -1094,8 +1094,7 @@ final class SubsetRowCutSeparator {
             current.add(customer);
         }
         int rounds = Math.max(0, config.subsetRowMemorySwapRounds);
-        int candidateLimit = Math.min(context.rankedExtras.length,
-                Math.max(0, config.subsetRowMemoryCandidatePool));
+        int candidateLimit = memoryCandidateLimit(context.rankedExtras.length, config);
         for (int round = 0; round < rounds; round++) {
             MemoryCandidate bestRound = best;
             List<Integer> bestRoundMemory = null;
@@ -1420,13 +1419,11 @@ final class SubsetRowCutSeparator {
         List<int[]> seeds = new ArrayList<>();
         Set<Long> seen = new HashSet<>();
         addSeed(seeds, seen, chosen);
-        int prefixLimit = Math.min(context.rankedExtras.length,
-                Math.max(0, config.subsetRowMemorySeedPrefixes));
+        int prefixLimit = memorySeedPrefixLimit(context.rankedExtras.length, config);
         for (int len = 1; len <= prefixLimit; len++) {
             addSeed(seeds, seen, mergeSupportWithExtras(chosen, context.rankedExtras, len));
         }
-        int pairLimit = Math.min(context.rankedExtras.length,
-                Math.min(4, Math.max(0, config.subsetRowMemoryCandidatePool)));
+        int pairLimit = memoryPairLimit(context.rankedExtras.length, config);
         for (int i = 0; i < pairLimit; i++) {
             addSeed(seeds, seen, mergeSupportWithExplicitExtras(chosen,
                     context.rankedExtras[i]));
@@ -1454,7 +1451,8 @@ final class SubsetRowCutSeparator {
 
     private static MemorySearchContext buildMemorySearchContext(int n,
                                                                 List<MasterProblem.SolutionValue> values,
-                                                                int[] chosen) {
+                                                                int[] chosen,
+                                                                SolverConfig config) {
         boolean[] inCore = new boolean[n + 1];
         for (int customer : chosen) {
             inCore[customer] = true;
@@ -1543,7 +1541,7 @@ final class SubsetRowCutSeparator {
         Set<Long> seenSeeds = new HashSet<>();
         List<MasterProblem.SolutionValue> rankedRoutes = new ArrayList<>(values);
         rankedRoutes.sort(Comparator.comparingDouble((MasterProblem.SolutionValue sv) -> sv.value).reversed());
-        int topRoutes = Math.min(rankedRoutes.size(), 12);
+        int topRoutes = memoryRouteSeedLimit(rankedRoutes.size(), config);
         for (int i = 0; i < topRoutes; i++) {
             MasterProblem.SolutionValue sv = rankedRoutes.get(i);
             if (sv.value <= 1e-9) {
@@ -1584,6 +1582,36 @@ final class SubsetRowCutSeparator {
         return new MemorySearchContext(inCore, rankedExtras, searchExtras, scores,
                 routeSeeds.toArray(new int[0][]),
                 routeUnionSeeds.toArray(new int[0][]));
+    }
+
+    private static int memoryCandidateLimit(int available, SolverConfig config) {
+        if (config.subsetRowMemoryCandidatePool <= 0) {
+            return available;
+        }
+        return Math.min(available, config.subsetRowMemoryCandidatePool);
+    }
+
+    private static int memorySeedPrefixLimit(int available, SolverConfig config) {
+        if (config.subsetRowMemorySeedPrefixes <= 0) {
+            return available;
+        }
+        return Math.min(available, config.subsetRowMemorySeedPrefixes);
+    }
+
+    private static int memoryPairLimit(int available, SolverConfig config) {
+        int candidateLimit = memoryCandidateLimit(available, config);
+        if (config.subsetRowMemoryCandidatePool <= 0) {
+            return candidateLimit;
+        }
+        return Math.min(4, candidateLimit);
+    }
+
+    private static int memoryRouteSeedLimit(int activeRouteCount, SolverConfig config) {
+        if (config.subsetRowRouteTopRoutes <= 0) {
+            return activeRouteCount;
+        }
+        int base = config.useLmR1cFullBudget ? routeTopRoutes(activeRouteCount, config) : 12;
+        return Math.min(activeRouteCount, Math.min(24, base));
     }
 
     private static int[] memorySearchOrder(double[] scores, boolean[] inCore) {
