@@ -226,6 +226,12 @@ final class SubsetRowCutSeparator {
                         pairSevenths[pivotB] = 6;
                         tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                                 pairSevenths, 7, tolerance, config);
+
+                        int[] pairEighths = uniformWeights(support.length, 1);
+                        pairEighths[pivotA] = 7;
+                        pairEighths[pivotB] = 7;
+                        tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                                pairEighths, 8, tolerance, config);
                     }
                 }
             }
