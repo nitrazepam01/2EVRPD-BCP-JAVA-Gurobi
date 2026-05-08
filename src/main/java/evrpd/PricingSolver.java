@@ -304,9 +304,19 @@ final class PricingSolver {
                     requiredTruckArcs, requiredDroneDispatches, proofMode);
         }
 
+        PricingResult slotBidirectional = priceSlotBidirectional(duals, master, existingSignatures,
+                forbiddenTruckArcs, forbiddenDroneDispatches,
+                requiredTruckArcs, requiredDroneDispatches, false);
+        if (!slotBidirectional.columns.isEmpty() && !shouldRefineBidirectional(slotBidirectional)) {
+            return slotBidirectional;
+        }
+
         PricingResult bidirectional = priceSplitInternal(duals, master, existingSignatures,
                 forbiddenTruckArcs, forbiddenDroneDispatches,
                 requiredTruckArcs, requiredDroneDispatches, false);
+        if (!slotBidirectional.columns.isEmpty()) {
+            return mergeSelectedByReducedCost(master, duals, slotBidirectional, bidirectional);
+        }
         if (bidirectional.columns.isEmpty()) {
             return splitForwardExact(duals, master, existingSignatures,
                     forbiddenTruckArcs, forbiddenDroneDispatches,
@@ -341,6 +351,937 @@ final class PricingSolver {
         }
         int threshold = Math.max(4, Math.min(8, Math.max(1, config.columnsPerPricing / 30)));
         return bidirectional.stats.selectedRoutes <= threshold;
+    }
+
+    private PricingResult priceSlotBidirectional(DualValues duals, MasterProblem master,
+                                                 Set<String> existingSignatures,
+                                                 Set<String> forbiddenTruckArcs,
+                                                 Set<String> forbiddenDroneDispatches,
+                                                 Set<String> requiredTruckArcs,
+                                                 Set<String> requiredDroneDispatches,
+                                                 boolean proofMode) {
+        long start = System.currentTimeMillis();
+        PricingStats stats = new PricingStats();
+        stats.proofMode = proofMode;
+        stats.splitBidirectional = true;
+        stats.slotExpandedBidirectional = true;
+        int maxD = config.effectiveMaxDrones(data);
+        int baseCandidateLimit = config.exactMode ? Integer.MAX_VALUE
+                : Math.max(config.columnsPerPricing,
+                config.columnsPerPricing * Math.max(1, config.pricingPoolMultiplier));
+        int candidateLimit = baseCandidateLimit;
+        if (!config.exactMode) {
+            boolean useEnumerationPool = (proofMode && config.useProofInspectionPool) || config.useInspectionPool;
+            if (useEnumerationPool) {
+                candidateLimit = Math.max(candidateLimit, config.inspectionPoolLimit);
+            }
+        }
+        CandidatePool candidatePool = new CandidatePool(candidateLimit);
+        ForbiddenContext forbidden = new ForbiddenContext(data.n, forbiddenTruckArcs, forbiddenDroneDispatches);
+        RequiredContext required = new RequiredContext(requiredTruckArcs, requiredDroneDispatches);
+        Set<String> generatedSignatures = new HashSet<>();
+
+        boolean interrupted = false;
+        for (int d = 0; d <= maxD; d++) {
+            if (elapsed(start) > config.pricingTimeLimitSeconds) {
+                stats.timeInterrupted = true;
+                interrupted = true;
+                break;
+            }
+            boolean done = priceForDroneCountSlotBidirectional(d, duals, master, existingSignatures,
+                    start, candidatePool, forbidden, required, generatedSignatures, stats);
+            if (!done) {
+                interrupted = true;
+                break;
+            }
+        }
+
+        List<RouteColumn> pool = candidatePool.toSortedRoutes();
+        stats.candidateRoutes = pool.size();
+        stats.provenNoNegative = false;
+        List<RouteColumn> selected = pool.size() > config.columnsPerPricing
+                ? new ArrayList<>(pool.subList(0, config.columnsPerPricing))
+                : new ArrayList<>(pool);
+        stats.selectedRoutes = selected.size();
+        return new PricingResult(selected, interrupted || stats.timeInterrupted, pool, stats);
+    }
+
+    private boolean priceForDroneCountSlotBidirectional(int d, DualValues duals, MasterProblem master,
+                                                        Set<String> existingSignatures,
+                                                        long pricingStart,
+                                                        CandidatePool candidatePool,
+                                                        ForbiddenContext forbidden,
+                                                        RequiredContext required,
+                                                        Set<String> generatedSignatures,
+                                                        PricingStats stats) {
+        int timeBucketCount = Math.max(1, config.pricingTimeBuckets);
+        int loadBucketCount = Math.max(1, config.splitPricingLoadBuckets);
+        double timeBucketWidth = pricingTimeBucketWidth(timeBucketCount);
+        double loadBucketWidth = pricingLoadBucketWidth(loadBucketCount);
+        PricingContext context = new PricingContext(data, master, duals, d,
+                timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth);
+
+        @SuppressWarnings("unchecked")
+        List<SlotForwardLabel>[] forwardBySigma = new List[data.n + 1];
+        @SuppressWarnings("unchecked")
+        List<SlotBackwardLabel>[] backwardBySigma = new List[data.n + 1];
+        for (int i = 0; i <= data.n; i++) {
+            forwardBySigma[i] = new ArrayList<>();
+            backwardBySigma[i] = new ArrayList<>();
+        }
+
+        ArrayDeque<SlotForwardLabel> forwardQueue = new ArrayDeque<>();
+        ArrayDeque<SlotBackwardLabel> backwardQueue = new ArrayDeque<>();
+        SlotForwardLabel forwardRoot = slotForwardRoot(d, context, forbidden);
+        SlotBackwardLabel backwardRoot = slotBackwardRoot(d, context, forbidden);
+        forwardBySigma[0].add(forwardRoot);
+        backwardBySigma[0].add(backwardRoot);
+        forwardQueue.add(forwardRoot);
+        backwardQueue.add(backwardRoot);
+
+        double halfTime = data.deadline[0] > 0.0 && data.deadline[0] < 1e8
+                ? 0.5 * data.deadline[0]
+                : Double.POSITIVE_INFINITY;
+        int processed = 0;
+        while ((!forwardQueue.isEmpty() || !backwardQueue.isEmpty())
+                && processed < config.labelLimitPerPricing) {
+            if (!forwardQueue.isEmpty()) {
+                if (elapsed(pricingStart) > config.pricingTimeLimitSeconds) {
+                    stats.timeInterrupted = true;
+                    return false;
+                }
+                SlotForwardLabel label = forwardQueue.pollFirst();
+                if (!label.active) {
+                    stats.inactiveLabelsSkipped++;
+                } else {
+                    processed++;
+                    stats.labelsProcessed++;
+                    tryCompleteSlotForward(label, d, duals, master, existingSignatures,
+                            generatedSignatures, forbidden, required, candidatePool, stats);
+                    if (slotForwardCutoff(label, d) < halfTime - 1e-9) {
+                        extendSlotForwardTruck(label, d, forwardQueue, forwardBySigma,
+                                context, forbidden, stats);
+                        if (d > 0) {
+                            extendSlotForwardDrone(label, d, forwardQueue, forwardBySigma,
+                                    context, forbidden, stats);
+                        }
+                    }
+                }
+            }
+
+            if (!backwardQueue.isEmpty() && processed < config.labelLimitPerPricing) {
+                if (elapsed(pricingStart) > config.pricingTimeLimitSeconds) {
+                    stats.timeInterrupted = true;
+                    return false;
+                }
+                SlotBackwardLabel label = backwardQueue.pollFirst();
+                if (!label.active) {
+                    stats.inactiveLabelsSkipped++;
+                } else {
+                    processed++;
+                    stats.backwardLabelsProcessed++;
+                    if (slotBackwardCutoff(label, d) > halfTime + 1e-9) {
+                        extendSlotBackwardTruck(label, d, backwardQueue, backwardBySigma,
+                                context, forbidden, stats);
+                        if (d > 0) {
+                            extendSlotBackwardDrone(label, d, backwardQueue, backwardBySigma,
+                                    context, forbidden, stats);
+                        }
+                    }
+                }
+            }
+        }
+
+        joinSlotFrontiers(d, duals, master, existingSignatures, generatedSignatures,
+                forbidden, required, candidatePool, stats, forwardBySigma, backwardBySigma);
+        if (!forwardQueue.isEmpty() || !backwardQueue.isEmpty()) {
+            stats.labelLimitHit = true;
+            return false;
+        }
+        return true;
+    }
+
+    private SlotForwardLabel slotForwardRoot(int d, PricingContext context, ForbiddenContext forbidden) {
+        double[] pi = new double[d + 1];
+        double kappa = data.truckCapacity - d * data.droneEquipmentWeight;
+        long omegaTruck = slotForwardTruckMask(0, 0L, 0.0, kappa, forbidden);
+        long omegaDrone = d > 0 ? slotForwardDroneMask(0, 0L, 0.0, kappa, d, forbidden) : 0L;
+        return new SlotForwardLabel(null, 0, 0, 0, 0, pi, kappa, 0.0,
+                0L, omegaTruck, omegaDrone, d);
+    }
+
+    private SlotBackwardLabel slotBackwardRoot(int d, PricingContext context, ForbiddenContext forbidden) {
+        double[] pi = new double[d + 1];
+        java.util.Arrays.fill(pi, data.deadline[0]);
+        double[] rho = new double[d + 1];
+        double kappa = data.truckCapacity - d * data.droneEquipmentWeight;
+        long omegaTruck = slotBackwardTruckMask(0, 0L, data.deadline[0], kappa, forbidden);
+        long omegaDrone = d > 0 ? slotBackwardDroneMask(0, 0L, pi, kappa, d, forbidden) : 0L;
+        return new SlotBackwardLabel(null, 0, 0, 0, 0, pi, rho, kappa,
+                0.0, 0.0, 0L, omegaTruck, omegaDrone);
+    }
+
+    private void extendSlotForwardTruck(SlotForwardLabel label, int d,
+                                        ArrayDeque<SlotForwardLabel> queue,
+                                        List<SlotForwardLabel>[] labelsBySigma,
+                                        PricingContext context,
+                                        ForbiddenContext forbidden,
+                                        PricingStats stats) {
+        long candidates = label.omegaTruck;
+        while (candidates != 0L) {
+            int next = Long.numberOfTrailingZeros(candidates) + 1;
+            candidates &= ~customerBit(next);
+            if ((label.coveredMask & customerBit(next)) != 0L || forbidden.truck(label.sigma, next)) {
+                continue;
+            }
+            double newKappa = label.kappa - data.demand[next];
+            if (newKappa < -1e-9) {
+                continue;
+            }
+            double arrival = label.maxPi + data.truckTime[label.sigma][next];
+            if (arrival > data.deadline[next] + 1e-7) {
+                continue;
+            }
+            double[] newPi = new double[d + 1];
+            newPi[0] = arrival + data.truckService[next];
+            for (int i = 1; i <= d; i++) {
+                newPi[i] = arrival;
+            }
+            long newMask = label.coveredMask | customerBit(next);
+            double maxPi = maxOf(newPi);
+            double minDronePi = d > 0 ? minDronePi(newPi, d) : Double.POSITIVE_INFINITY;
+            long omegaTruck = slotForwardTruckMask(next, newMask, maxPi, newKappa, forbidden);
+            long omegaDrone = d > 0 ? slotForwardDroneMask(next, newMask, minDronePi, newKappa, d, forbidden) : 0L;
+            double newCredit = label.credit + context.customerDual(next) - context.truckArcTerm(label.sigma, next);
+            SlotForwardLabel nextLabel = new SlotForwardLabel(label, 1, next, 0,
+                    next, newPi, newKappa, newCredit, newMask, omegaTruck, omegaDrone, d);
+            tryAddSlotForward(nextLabel, labelsBySigma[next], queue, d, stats);
+        }
+    }
+
+    private void extendSlotForwardDrone(SlotForwardLabel label, int d,
+                                        ArrayDeque<SlotForwardLabel> queue,
+                                        List<SlotForwardLabel>[] labelsBySigma,
+                                        PricingContext context,
+                                        ForbiddenContext forbidden,
+                                        PricingStats stats) {
+        if (d <= 0 || label.sigma == 0) {
+            return;
+        }
+        long candidates = label.omegaDrone;
+        while (candidates != 0L) {
+            int customer = Long.numberOfTrailingZeros(candidates) + 1;
+            candidates &= ~customerBit(customer);
+            long bit = customerBit(customer);
+            if ((label.coveredMask & bit) != 0L || forbidden.droneConflict(label.sigma, bit)) {
+                continue;
+            }
+            double newKappa = label.kappa - data.demand[customer];
+            if (newKappa < -1e-9 || !data.droneReachable[label.sigma][customer]) {
+                continue;
+            }
+            int slot = minDroneSlot(label.pi, d);
+            double slotReady = label.pi[slot];
+            double customerArrival = slotReady + data.setupTime + data.droneTime[label.sigma][customer];
+            if (customerArrival > data.deadline[customer] + 1e-7) {
+                continue;
+            }
+            double[] newPi = java.util.Arrays.copyOf(label.pi, label.pi.length);
+            newPi[slot] = slotReady + data.setupTime + data.droneTime[label.sigma][customer]
+                    + data.droneService[customer] + data.droneTime[customer][label.sigma];
+            long newMask = label.coveredMask | bit;
+            double maxPi = maxOf(newPi);
+            double minDronePi = minDronePi(newPi, d);
+            long omegaTruck = slotForwardTruckMask(label.sigma, newMask, maxPi, newKappa, forbidden);
+            long omegaDrone = slotForwardDroneMask(label.sigma, newMask, minDronePi, newKappa, d, forbidden);
+            double newCredit = label.credit + context.droneCustomerCredit(label.sigma, customer);
+            SlotForwardLabel nextLabel = new SlotForwardLabel(label, 2, customer, slot,
+                    label.sigma, newPi, newKappa, newCredit, newMask, omegaTruck, omegaDrone, d);
+            tryAddSlotForward(nextLabel, labelsBySigma[label.sigma], queue, d, stats);
+        }
+    }
+
+    private void extendSlotBackwardTruck(SlotBackwardLabel label, int d,
+                                         ArrayDeque<SlotBackwardLabel> queue,
+                                         List<SlotBackwardLabel>[] labelsBySigma,
+                                         PricingContext context,
+                                         ForbiddenContext forbidden,
+                                         PricingStats stats) {
+        long candidates = label.omegaTruck;
+        while (candidates != 0L) {
+            int prev = Long.numberOfTrailingZeros(candidates) + 1;
+            candidates &= ~customerBit(prev);
+            if ((label.coveredMask & customerBit(prev)) != 0L || forbidden.truck(prev, label.sigma)) {
+                continue;
+            }
+            double newKappa = label.kappa - data.demand[prev];
+            if (newKappa < -1e-9) {
+                continue;
+            }
+            double available = label.minPi - data.truckTime[prev][label.sigma] - data.truckService[prev];
+            if (available < data.truckTime[0][prev] - 1e-9) {
+                continue;
+            }
+            double[] newPi = new double[d + 1];
+            newPi[0] = Math.min(available, data.deadline[prev]);
+            for (int i = 1; i <= d; i++) {
+                newPi[i] = label.minPi - data.truckTime[prev][label.sigma];
+            }
+            if (newPi[0] < -1e-9) {
+                continue;
+            }
+            double[] newRho = new double[d + 1];
+            newRho[0] = data.truckService[prev];
+            long newMask = label.coveredMask | customerBit(prev);
+            double newMinPi = minOf(newPi);
+            long omegaTruck = slotBackwardTruckMask(prev, newMask, newMinPi, newKappa, forbidden);
+            long omegaDrone = d > 0 ? slotBackwardDroneMask(prev, newMask, newPi, newKappa, d, forbidden) : 0L;
+            double newCredit = label.credit + context.customerDual(prev) - context.truckArcTerm(prev, label.sigma);
+            double newTail = maxOf(label.rho) + data.truckTime[prev][label.sigma] + label.durationTail;
+            SlotBackwardLabel next = new SlotBackwardLabel(label, 1, prev, 0,
+                    prev, newPi, newRho, newKappa, newCredit, newTail, newMask, omegaTruck, omegaDrone);
+            tryAddSlotBackward(next, labelsBySigma[prev], queue, d, stats);
+        }
+    }
+
+    private void extendSlotBackwardDrone(SlotBackwardLabel label, int d,
+                                         ArrayDeque<SlotBackwardLabel> queue,
+                                         List<SlotBackwardLabel>[] labelsBySigma,
+                                         PricingContext context,
+                                         ForbiddenContext forbidden,
+                                         PricingStats stats) {
+        if (d <= 0 || label.sigma == 0) {
+            return;
+        }
+        long candidates = label.omegaDrone;
+        while (candidates != 0L) {
+            int customer = Long.numberOfTrailingZeros(candidates) + 1;
+            candidates &= ~customerBit(customer);
+            long bit = customerBit(customer);
+            if ((label.coveredMask & bit) != 0L || forbidden.droneConflict(label.sigma, bit)
+                    || !data.droneReachable[label.sigma][customer]) {
+                continue;
+            }
+            double newKappa = label.kappa - data.demand[customer];
+            if (newKappa < -1e-9) {
+                continue;
+            }
+            int slot = bestBackwardDroneSlot(label, customer, d);
+            if (slot <= 0) {
+                continue;
+            }
+            double latestLaunch = backwardDroneLatestLaunch(label, customer, slot);
+            double[] newPi = java.util.Arrays.copyOf(label.pi, label.pi.length);
+            newPi[slot] = latestLaunch;
+            double[] newRho = java.util.Arrays.copyOf(label.rho, label.rho.length);
+            newRho[slot] += data.setupTime + data.droneTime[label.sigma][customer]
+                    + data.droneService[customer] + data.droneTime[customer][label.sigma];
+            long newMask = label.coveredMask | bit;
+            double newMinPi = minOf(newPi);
+            long omegaTruck = slotBackwardTruckMask(label.sigma, newMask, newMinPi, newKappa, forbidden);
+            long omegaDrone = slotBackwardDroneMask(label.sigma, newMask, newPi, newKappa, d, forbidden);
+            double newCredit = label.credit + context.droneCustomerCredit(label.sigma, customer);
+            SlotBackwardLabel next = new SlotBackwardLabel(label, 2, customer, slot,
+                    label.sigma, newPi, newRho, newKappa, newCredit, label.durationTail,
+                    newMask, omegaTruck, omegaDrone);
+            tryAddSlotBackward(next, labelsBySigma[label.sigma], queue, d, stats);
+        }
+    }
+
+    private void tryCompleteSlotForward(SlotForwardLabel label, int d, DualValues duals, MasterProblem master,
+                                        Set<String> existingSignatures, Set<String> generatedSignatures,
+                                        ForbiddenContext forbidden, RequiredContext required,
+                                        CandidatePool candidatePool, PricingStats stats) {
+        if (label.sigma == 0 || label.maxPi + data.truckTime[label.sigma][0] > data.deadline[0] + 1e-7) {
+            return;
+        }
+        RouteColumn route = buildSlotForwardRoute(label, d);
+        if (route == null) {
+            return;
+        }
+        double rc = master.reducedCost(route, duals);
+        if (rc < -1e-6) {
+            RouteColumn refined = RouteRefiner.refine(data, route);
+            double refinedRc = master.reducedCost(refined, duals);
+            if (refinedRc < rc + 1e-7) {
+                route = refined;
+                rc = refinedRc;
+            }
+            addCandidate(route, rc, existingSignatures, generatedSignatures,
+                    forbidden, required, candidatePool, stats);
+        }
+    }
+
+    private long slotForwardTruckMask(int sigma, long coveredMask, double maxPi,
+                                      double kappa, ForbiddenContext forbidden) {
+        long mask = 0L;
+        for (int customer = 1; customer <= data.n; customer++) {
+            long bit = customerBit(customer);
+            if ((coveredMask & bit) != 0L || forbidden.truck(sigma, customer)) {
+                continue;
+            }
+            if (kappa - data.demand[customer] < -1e-9) {
+                continue;
+            }
+            if (sigma != 0 && !data.truckArcPossible[sigma][customer]) {
+                continue;
+            }
+            double arrival = maxPi + data.truckTime[sigma][customer];
+            if (arrival > data.deadline[customer] + 1e-7) {
+                continue;
+            }
+            if (arrival + data.truckService[customer] + data.truckTime[customer][0] > data.deadline[0] + 1e-7) {
+                continue;
+            }
+            mask |= bit;
+        }
+        return mask;
+    }
+
+    private long slotForwardDroneMask(int sigma, long coveredMask, double minDronePi,
+                                      double kappa, int d, ForbiddenContext forbidden) {
+        if (d <= 0 || sigma == 0 || !data.launchAllowed[sigma]) {
+            return 0L;
+        }
+        long mask = 0L;
+        for (int customer = 1; customer <= data.n; customer++) {
+            long bit = customerBit(customer);
+            if ((coveredMask & bit) != 0L || forbidden.droneConflict(sigma, bit)
+                    || !data.droneReachable[sigma][customer]) {
+                continue;
+            }
+            if (kappa - data.demand[customer] < -1e-9) {
+                continue;
+            }
+            double arrival = minDronePi + data.setupTime + data.droneTime[sigma][customer];
+            if (arrival <= data.deadline[customer] + 1e-7) {
+                mask |= bit;
+            }
+        }
+        return mask;
+    }
+
+    private long slotBackwardTruckMask(int sigma, long coveredMask, double minPi,
+                                       double kappa, ForbiddenContext forbidden) {
+        long mask = 0L;
+        for (int customer = 1; customer <= data.n; customer++) {
+            long bit = customerBit(customer);
+            if ((coveredMask & bit) != 0L || forbidden.truck(customer, sigma)) {
+                continue;
+            }
+            if (kappa - data.demand[customer] < -1e-9) {
+                continue;
+            }
+            if (sigma != 0 && !data.truckArcPossible[customer][sigma]) {
+                continue;
+            }
+            double latestArrival = minPi - data.truckTime[customer][sigma] - data.truckService[customer];
+            if (latestArrival + 1e-9 < data.truckTime[0][customer]) {
+                continue;
+            }
+            mask |= bit;
+        }
+        return mask;
+    }
+
+    private long slotBackwardDroneMask(int sigma, long coveredMask, double[] pi,
+                                       double kappa, int d, ForbiddenContext forbidden) {
+        if (d <= 0 || sigma == 0 || !data.launchAllowed[sigma]) {
+            return 0L;
+        }
+        long mask = 0L;
+        for (int customer = 1; customer <= data.n; customer++) {
+            long bit = customerBit(customer);
+            if ((coveredMask & bit) != 0L || forbidden.droneConflict(sigma, bit)
+                    || !data.droneReachable[sigma][customer]) {
+                continue;
+            }
+            if (kappa - data.demand[customer] < -1e-9) {
+                continue;
+            }
+            boolean feasible = false;
+            for (int slot = 1; slot <= d; slot++) {
+                double latestLaunch = backwardDroneLatestLaunch(pi, sigma, customer, slot);
+                if (latestLaunch >= -1e-9) {
+                    feasible = true;
+                    break;
+                }
+            }
+            if (feasible) {
+                mask |= bit;
+            }
+        }
+        return mask;
+    }
+
+    private int bestBackwardDroneSlot(SlotBackwardLabel label, int customer, int d) {
+        int bestSlot = -1;
+        double bestLatest = Double.NEGATIVE_INFINITY;
+        for (int slot = 1; slot <= d; slot++) {
+            double latestLaunch = backwardDroneLatestLaunch(label, customer, slot);
+            if (latestLaunch >= -1e-9 && latestLaunch > bestLatest) {
+                bestLatest = latestLaunch;
+                bestSlot = slot;
+            }
+        }
+        return bestSlot;
+    }
+
+    private double backwardDroneLatestLaunch(SlotBackwardLabel label, int customer, int slot) {
+        return backwardDroneLatestLaunch(label.pi, label.sigma, customer, slot);
+    }
+
+    private double backwardDroneLatestLaunch(double[] pi, int sigma, int customer, int slot) {
+        return Math.min(pi[slot] - data.droneTime[customer][sigma] - data.droneService[customer],
+                data.deadline[customer]) - data.droneTime[sigma][customer] - data.setupTime;
+    }
+
+    private boolean tryAddSlotForward(SlotForwardLabel candidate, List<SlotForwardLabel> bucket,
+                                      ArrayDeque<SlotForwardLabel> queue, int d, PricingStats stats) {
+        for (SlotForwardLabel old : bucket) {
+            if (old.active && dominatesSlotForward(old, candidate, d)) {
+                stats.labelsDominatedOnInsert++;
+                return false;
+            }
+        }
+        int write = 0;
+        int size = bucket.size();
+        for (int read = 0; read < size; read++) {
+            SlotForwardLabel old = bucket.get(read);
+            if (old.active && dominatesSlotForward(candidate, old, d)) {
+                old.active = false;
+                stats.labelsRemovedByDominance++;
+            } else {
+                bucket.set(write++, old);
+            }
+        }
+        for (int i = size - 1; i >= write; i--) {
+            bucket.remove(i);
+        }
+        bucket.add(candidate);
+        queue.add(candidate);
+        return true;
+    }
+
+    private boolean tryAddSlotBackward(SlotBackwardLabel candidate, List<SlotBackwardLabel> bucket,
+                                       ArrayDeque<SlotBackwardLabel> queue, int d, PricingStats stats) {
+        for (SlotBackwardLabel old : bucket) {
+            if (old.active && dominatesSlotBackward(old, candidate, d)) {
+                stats.labelsDominatedOnInsert++;
+                return false;
+            }
+        }
+        int write = 0;
+        int size = bucket.size();
+        for (int read = 0; read < size; read++) {
+            SlotBackwardLabel old = bucket.get(read);
+            if (old.active && dominatesSlotBackward(candidate, old, d)) {
+                old.active = false;
+                stats.labelsRemovedByDominance++;
+            } else {
+                bucket.set(write++, old);
+            }
+        }
+        for (int i = size - 1; i >= write; i--) {
+            bucket.remove(i);
+        }
+        bucket.add(candidate);
+        queue.add(candidate);
+        return true;
+    }
+
+    private boolean dominatesSlotForward(SlotForwardLabel a, SlotForwardLabel b, int d) {
+        if (a.sigma != b.sigma || a.kappa + 1e-9 < b.kappa) {
+            return false;
+        }
+        if ((a.coveredMask & ~b.coveredMask) != 0L) {
+            return false;
+        }
+        if ((a.omegaTruck & b.omegaTruck) != b.omegaTruck
+                || (a.omegaDrone & b.omegaDrone) != b.omegaDrone) {
+            return false;
+        }
+        double diffCredit = a.credit - b.credit;
+        if (a.pi[0] - b.pi[0] > diffCredit + 1e-9) {
+            return false;
+        }
+        if (d > 0) {
+            double[] api = a.sortedDronePi();
+            double[] bpi = b.sortedDronePi();
+            for (int i = 0; i < d; i++) {
+                if (api[i] - bpi[i] > diffCredit + 1e-9) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private boolean dominatesSlotBackward(SlotBackwardLabel a, SlotBackwardLabel b, int d) {
+        if (a.sigma != b.sigma || a.kappa + 1e-9 < b.kappa) {
+            return false;
+        }
+        if ((a.coveredMask & ~b.coveredMask) != 0L) {
+            return false;
+        }
+        if ((a.omegaTruck & b.omegaTruck) != b.omegaTruck
+                || (a.omegaDrone & b.omegaDrone) != b.omegaDrone) {
+            return false;
+        }
+        for (int i = 0; i <= d; i++) {
+            if (a.pi[i] + 1e-9 < b.pi[i]) {
+                return false;
+            }
+        }
+        double adjA = a.durationTail - a.credit;
+        double adjB = b.durationTail - b.credit;
+        for (int i = 0; i <= d; i++) {
+            if (a.rho[i] + adjA > b.rho[i] + adjB + 1e-9) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private double slotForwardCutoff(SlotForwardLabel label, int d) {
+        if (d > 0) {
+            return label.minDronePi;
+        }
+        return label.sigma == 0 ? 0.0 : Math.max(0.0, label.pi[0] - data.truckService[label.sigma]);
+    }
+
+    private double slotBackwardCutoff(SlotBackwardLabel label, int d) {
+        return d > 0 ? minDronePi(label.pi, d) : label.pi[0];
+    }
+
+    private static int minDroneSlot(double[] pi, int d) {
+        int best = 1;
+        double value = pi[1];
+        for (int i = 2; i <= d; i++) {
+            if (pi[i] < value) {
+                value = pi[i];
+                best = i;
+            }
+        }
+        return best;
+    }
+
+    private static double minDronePi(double[] pi, int d) {
+        double value = pi[1];
+        for (int i = 2; i <= d; i++) {
+            value = Math.min(value, pi[i]);
+        }
+        return value;
+    }
+
+    private static double maxOf(double[] values) {
+        double max = values[0];
+        for (int i = 1; i < values.length; i++) {
+            max = Math.max(max, values[i]);
+        }
+        return max;
+    }
+
+    private static double minOf(double[] values) {
+        double min = values[0];
+        for (int i = 1; i < values.length; i++) {
+            min = Math.min(min, values[i]);
+        }
+        return min;
+    }
+
+    private void joinSlotFrontiers(int d, DualValues duals, MasterProblem master,
+                                   Set<String> existingSignatures, Set<String> generatedSignatures,
+                                   ForbiddenContext forbidden, RequiredContext required,
+                                   CandidatePool candidatePool, PricingStats stats,
+                                   List<SlotForwardLabel>[] forwardBySigma,
+                                   List<SlotBackwardLabel>[] backwardBySigma) {
+        for (int sigma = 1; sigma <= data.n; sigma++) {
+            List<SlotForwardLabel> forward = forwardBySigma[sigma];
+            List<SlotBackwardLabel> backward = backwardBySigma[sigma];
+            if (forward == null || backward == null || forward.isEmpty() || backward.isEmpty()) {
+                continue;
+            }
+            for (SlotForwardLabel fwd : forward) {
+                if (!fwd.active) {
+                    continue;
+                }
+                for (SlotBackwardLabel bwd : backward) {
+                    if (!bwd.active || !compatibleSlotJoin(fwd, bwd, d)) {
+                        continue;
+                    }
+                    RouteColumn route = joinSlotLabels(fwd, bwd, d);
+                    if (route == null) {
+                        continue;
+                    }
+                    double rc = master.reducedCost(route, duals);
+                    if (rc < -1e-6) {
+                        RouteColumn refined = RouteRefiner.refine(data, route);
+                        double refinedRc = master.reducedCost(refined, duals);
+                        if (refinedRc < rc + 1e-7) {
+                            route = refined;
+                            rc = refinedRc;
+                        }
+                        addCandidate(route, rc, existingSignatures, generatedSignatures,
+                                forbidden, required, candidatePool, stats);
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean compatibleSlotJoin(SlotForwardLabel forward, SlotBackwardLabel backward, int d) {
+        if (forward.sigma != backward.sigma) {
+            return false;
+        }
+        for (int i = 0; i <= d; i++) {
+            if (forward.pi[i] > backward.pi[i] + 1e-9) {
+                return false;
+            }
+        }
+        double capacityCheck = forward.kappa + backward.kappa + data.demand[forward.sigma]
+                + d * data.droneEquipmentWeight;
+        if (capacityCheck < data.truckCapacity - 1e-9) {
+            return false;
+        }
+        long allowedOverlap = customerBit(forward.sigma);
+        return ((forward.coveredMask & backward.coveredMask) & ~allowedOverlap) == 0L;
+    }
+
+    private RouteColumn buildSlotForwardRoute(SlotForwardLabel label, int d) {
+        List<Integer> stops = reconstructSlotForwardStops(label);
+        stops.add(0);
+        List<DroneSchedule> scheduleList = schedulesFromSlotPaths(reconstructSlotForwardDronePaths(label), d);
+        if (scheduleList == null) {
+            return null;
+        }
+        return InitialColumns.makeRoute(data, stops, scheduleList, d);
+    }
+
+    private RouteColumn joinSlotLabels(SlotForwardLabel forward, SlotBackwardLabel backward, int d) {
+        List<Integer> stops = reconstructSlotForwardStops(forward);
+        List<Integer> suffix = reconstructSlotBackwardStops(backward);
+        if (suffix.size() > 1) {
+            stops.addAll(suffix.subList(1, suffix.size()));
+        }
+        Map<Integer, List<List<Integer>>> paths = reconstructSlotForwardDronePaths(forward);
+        Map<Integer, List<List<Integer>>> backwardPaths = reconstructSlotBackwardDronePaths(backward);
+        if (d > 0) {
+            int[][] pairs = pairSlotDroneRoutes(forward, backward, d);
+            if (pairs == null) {
+                return null;
+            }
+            mergeSlotDronePaths(paths, backwardPaths, forward.sigma, pairs, d);
+        } else {
+            mergeSlotDronePaths(paths, backwardPaths, forward.sigma, null, d);
+        }
+        List<DroneSchedule> scheduleList = schedulesFromSlotPaths(paths, d);
+        if (scheduleList == null) {
+            return null;
+        }
+        return InitialColumns.makeRoute(data, stops, scheduleList, d);
+    }
+
+    private List<Integer> reconstructSlotForwardStops(SlotForwardLabel label) {
+        List<SlotForwardLabel> chain = new ArrayList<>();
+        SlotForwardLabel cursor = label;
+        while (cursor != null) {
+            chain.add(cursor);
+            cursor = cursor.parent;
+        }
+        Collections.reverse(chain);
+        List<Integer> stops = new ArrayList<>();
+        stops.add(0);
+        for (SlotForwardLabel state : chain) {
+            if (state.extType == 1 && state.extNode != 0) {
+                stops.add(state.extNode);
+            }
+        }
+        return stops;
+    }
+
+    private List<Integer> reconstructSlotBackwardStops(SlotBackwardLabel label) {
+        List<Integer> stops = new ArrayList<>();
+        SlotBackwardLabel cursor = label;
+        while (cursor != null) {
+            if (cursor.extType == 1 || cursor.extType == 0) {
+                stops.add(cursor.extNode);
+            }
+            cursor = cursor.parent;
+        }
+        if (stops.isEmpty() || stops.get(stops.size() - 1) != 0) {
+            stops.add(0);
+        }
+        return stops;
+    }
+
+    private Map<Integer, List<List<Integer>>> reconstructSlotForwardDronePaths(SlotForwardLabel label) {
+        List<SlotForwardLabel> chain = new ArrayList<>();
+        SlotForwardLabel cursor = label;
+        while (cursor != null) {
+            chain.add(cursor);
+            cursor = cursor.parent;
+        }
+        Collections.reverse(chain);
+        Map<Integer, List<List<Integer>>> paths = new HashMap<>();
+        for (SlotForwardLabel state : chain) {
+            if (state.extType == 2) {
+                ensureSlotPaths(paths, state.sigma, state.slotCount)
+                        .get(state.extDroneIdx - 1).add(state.extNode);
+            }
+        }
+        return paths;
+    }
+
+    private Map<Integer, List<List<Integer>>> reconstructSlotBackwardDronePaths(SlotBackwardLabel label) {
+        Map<Integer, List<List<Integer>>> paths = new HashMap<>();
+        SlotBackwardLabel cursor = label;
+        while (cursor != null) {
+            if (cursor.extType == 2) {
+                ensureSlotPaths(paths, cursor.sigma, cursor.slotCount())
+                        .get(cursor.extDroneIdx - 1).add(cursor.extNode);
+            }
+            cursor = cursor.parent;
+        }
+        return paths;
+    }
+
+    private List<List<Integer>> ensureSlotPaths(Map<Integer, List<List<Integer>>> paths, int launch, int d) {
+        return paths.computeIfAbsent(launch, key -> {
+            List<List<Integer>> out = new ArrayList<>();
+            for (int i = 0; i < d; i++) {
+                out.add(new ArrayList<>());
+            }
+            return out;
+        });
+    }
+
+    private int[][] pairSlotDroneRoutes(SlotForwardLabel forward, SlotBackwardLabel backward, int d) {
+        Integer[] fIdx = new Integer[d];
+        Integer[] bIdx = new Integer[d];
+        for (int i = 0; i < d; i++) {
+            fIdx[i] = i + 1;
+            bIdx[i] = i + 1;
+        }
+        java.util.Arrays.sort(fIdx, (a, b) -> Double.compare(forward.pi[b], forward.pi[a]));
+        java.util.Arrays.sort(bIdx, Comparator.comparingDouble(a -> backward.rho[a]));
+        int[][] pairs = new int[d][2];
+        boolean[] used = new boolean[d + 1];
+        for (int i = 0; i < d; i++) {
+            int f = fIdx[i];
+            int chosen = -1;
+            for (int b : bIdx) {
+                if (!used[b] && forward.pi[f] <= backward.pi[b] + 1e-9) {
+                    chosen = b;
+                    break;
+                }
+            }
+            if (chosen <= 0) {
+                return null;
+            }
+            used[chosen] = true;
+            pairs[i][0] = f;
+            pairs[i][1] = chosen;
+        }
+        return pairs;
+    }
+
+    private void mergeSlotDronePaths(Map<Integer, List<List<Integer>>> forwardPaths,
+                                     Map<Integer, List<List<Integer>>> backwardPaths,
+                                     int sigma, int[][] pairs, int d) {
+        for (Map.Entry<Integer, List<List<Integer>>> entry : backwardPaths.entrySet()) {
+            int launch = entry.getKey();
+            List<List<Integer>> bPaths = entry.getValue();
+            List<List<Integer>> target = ensureSlotPaths(forwardPaths, launch, d);
+            if (launch == sigma && pairs != null) {
+                for (int[] pair : pairs) {
+                    target.get(pair[0] - 1).addAll(bPaths.get(pair[1] - 1));
+                }
+            } else {
+                for (int i = 0; i < Math.min(target.size(), bPaths.size()); i++) {
+                    target.get(i).addAll(bPaths.get(i));
+                }
+            }
+        }
+    }
+
+    private List<DroneSchedule> schedulesFromSlotPaths(Map<Integer, List<List<Integer>>> pathsByLaunch, int d) {
+        List<DroneSchedule> out = new ArrayList<>();
+        for (Map.Entry<Integer, List<List<Integer>>> entry : pathsByLaunch.entrySet()) {
+            DroneSchedule schedule = scheduleFromSlotPaths(entry.getKey(), entry.getValue(), d);
+            if (schedule == null) {
+                return null;
+            }
+            if (!schedule.isEmpty()) {
+                out.add(schedule);
+            }
+        }
+        out.sort(Comparator.comparingInt(s -> s.launch));
+        return out;
+    }
+
+    private DroneSchedule scheduleFromSlotPaths(int launch, List<List<Integer>> slotPaths, int d) {
+        List<List<Integer>> nonEmpty = new ArrayList<>();
+        List<Integer> customerList = new ArrayList<>();
+        List<Double> durations = new ArrayList<>();
+        List<Double> latestStarts = new ArrayList<>();
+        double demand = 0.0;
+        double makespan = 0.0;
+        double latest = Double.POSITIVE_INFINITY;
+        long seen = 0L;
+        for (List<Integer> path : slotPaths) {
+            if (path.isEmpty()) {
+                continue;
+            }
+            double duration = 0.0;
+            double pathLatest = Double.POSITIVE_INFINITY;
+            List<Integer> copy = new ArrayList<>();
+            for (int customer : path) {
+                long bit = customerBit(customer);
+                if ((seen & bit) != 0L || !data.droneReachable[launch][customer]) {
+                    return null;
+                }
+                seen |= bit;
+                copy.add(customer);
+                customerList.add(customer);
+                demand += data.demand[customer];
+                duration += data.setupTime + data.droneTime[launch][customer]
+                        + data.droneService[customer] + data.droneTime[customer][launch];
+                double latestForJob = data.deadline[customer] + data.droneService[customer]
+                        + data.droneTime[customer][launch] - duration;
+                pathLatest = Math.min(pathLatest, latestForJob);
+            }
+            if (pathLatest + 1e-7 < data.truckTime[0][launch]) {
+                return null;
+            }
+            makespan = Math.max(makespan, duration);
+            latest = Math.min(latest, pathLatest);
+            nonEmpty.add(copy);
+            durations.add(duration);
+            latestStarts.add(pathLatest);
+        }
+        if (nonEmpty.isEmpty()) {
+            return DroneSchedule.EMPTY;
+        }
+        if (nonEmpty.size() > d) {
+            return null;
+        }
+        int[] customers = new int[customerList.size()];
+        for (int i = 0; i < customerList.size(); i++) {
+            customers[i] = customerList.get(i);
+        }
+        double[] pathDurations = new double[durations.size()];
+        double[] pathLatestStarts = new double[latestStarts.size()];
+        for (int i = 0; i < durations.size(); i++) {
+            pathDurations[i] = durations.get(i);
+            pathLatestStarts[i] = latestStarts.get(i);
+        }
+        if (data.demand[launch] + nonEmpty.size() * data.droneEquipmentWeight + demand
+                > data.truckCapacity + 1e-9) {
+            return null;
+        }
+        return new DroneSchedule(launch, nonEmpty.size(), 0, customers, demand,
+                makespan, latest, nonEmpty, pathDurations, pathLatestStarts);
     }
 
     private PricingResult priceSplitInternal(DualValues duals, MasterProblem master, Set<String> existingSignatures,
@@ -1945,6 +2886,7 @@ final class PricingSolver {
         boolean mipProofPricing;
         boolean alternatePricing;
         boolean splitBidirectional;
+        boolean slotExpandedBidirectional;
 
         boolean bucketTrimmed() {
             return bucketTrimEvents > 0;
@@ -2023,7 +2965,8 @@ final class PricingSolver {
                     stabilizedPricing ? " stabilized" : "")
                     + (mipProofPricing ? " mipProof" : "")
                     + (alternatePricing ? " altSpr" : "")
-                    + (splitBidirectional ? " splitBidir" : "");
+                    + (splitBidirectional ? " splitBidir" : "")
+                    + (slotExpandedBidirectional ? " slotBidir" : "");
         }
     }
 
@@ -3062,6 +4005,113 @@ final class PricingSolver {
         }
     }
 
+    private static final class SlotForwardLabel {
+        final SlotForwardLabel parent;
+        final int extType;
+        final int extNode;
+        final int extDroneIdx;
+        final int sigma;
+        final double[] pi;
+        final double kappa;
+        final double credit;
+        final long coveredMask;
+        final long omegaTruck;
+        final long omegaDrone;
+        final int slotCount;
+        final double maxPi;
+        final double minDronePi;
+        private double[] sortedDronePi;
+        boolean active = true;
+
+        SlotForwardLabel(SlotForwardLabel parent, int extType, int extNode, int extDroneIdx,
+                         int sigma, double[] pi, double kappa, double credit,
+                         long coveredMask, long omegaTruck, long omegaDrone, int slotCount) {
+            this.parent = parent;
+            this.extType = extType;
+            this.extNode = extNode;
+            this.extDroneIdx = extDroneIdx;
+            this.sigma = sigma;
+            this.pi = pi;
+            this.kappa = kappa;
+            this.credit = credit;
+            this.coveredMask = coveredMask;
+            this.omegaTruck = omegaTruck;
+            this.omegaDrone = omegaDrone;
+            this.slotCount = slotCount;
+            double max = pi[0];
+            for (int i = 1; i < pi.length; i++) {
+                max = Math.max(max, pi[i]);
+            }
+            this.maxPi = max;
+            if (slotCount > 0) {
+                double min = pi[1];
+                for (int i = 2; i <= slotCount; i++) {
+                    min = Math.min(min, pi[i]);
+                }
+                this.minDronePi = min;
+            } else {
+                this.minDronePi = Double.POSITIVE_INFINITY;
+            }
+        }
+
+        double[] sortedDronePi() {
+            if (sortedDronePi == null) {
+                sortedDronePi = new double[slotCount];
+                if (slotCount > 0) {
+                    System.arraycopy(pi, 1, sortedDronePi, 0, slotCount);
+                    java.util.Arrays.sort(sortedDronePi);
+                }
+            }
+            return sortedDronePi;
+        }
+    }
+
+    private static final class SlotBackwardLabel {
+        final SlotBackwardLabel parent;
+        final int extType;
+        final int extNode;
+        final int extDroneIdx;
+        final int sigma;
+        final double[] pi;
+        final double[] rho;
+        final double kappa;
+        final double credit;
+        final double durationTail;
+        final long coveredMask;
+        final long omegaTruck;
+        final long omegaDrone;
+        final double minPi;
+        boolean active = true;
+
+        SlotBackwardLabel(SlotBackwardLabel parent, int extType, int extNode, int extDroneIdx,
+                          int sigma, double[] pi, double[] rho, double kappa,
+                          double credit, double durationTail,
+                          long coveredMask, long omegaTruck, long omegaDrone) {
+            this.parent = parent;
+            this.extType = extType;
+            this.extNode = extNode;
+            this.extDroneIdx = extDroneIdx;
+            this.sigma = sigma;
+            this.pi = pi;
+            this.rho = rho;
+            this.kappa = kappa;
+            this.credit = credit;
+            this.durationTail = durationTail;
+            this.coveredMask = coveredMask;
+            this.omegaTruck = omegaTruck;
+            this.omegaDrone = omegaDrone;
+            double min = pi[0];
+            for (int i = 1; i < pi.length; i++) {
+                min = Math.min(min, pi[i]);
+            }
+            this.minPi = min;
+        }
+
+        int slotCount() {
+            return Math.max(0, pi.length - 1);
+        }
+    }
+
     private static final class PricingContext {
         private final InstanceData data;
         private final List<AdaptedRoundedCapacityCut> cuts;
@@ -3192,6 +4242,10 @@ final class PricingSolver {
 
         double customerDual(int customer) {
             return customerDuals[customer];
+        }
+
+        double droneCustomerCredit(int launch, int customer) {
+            return customerDuals[customer] - droneDispatchTerm[launch][customer];
         }
 
         double subsetRowTerm(long oldMask, long addedMask, Label label,
