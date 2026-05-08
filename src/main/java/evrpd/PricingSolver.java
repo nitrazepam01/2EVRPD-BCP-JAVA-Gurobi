@@ -456,7 +456,7 @@ final class PricingSolver {
                                 }
                                 tryDriveSplit(label, next, arrival, d, queue, buckets,
                                         timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
-                                        context, stats, forwardStateLabels, scheduleProfile);
+                                        context, forbidden, stats, forwardStateLabels, scheduleProfile);
                             }
                         }
                     } else {
@@ -526,6 +526,7 @@ final class PricingSolver {
                                int loadBucketCount,
                                double loadBucketWidth,
                                PricingContext context,
+                               ForbiddenContext forbidden,
                                PricingStats stats,
                                List<SplitLabel>[][] forwardStateLabels,
                                ScheduleBucketProfile scheduleProfile) {
@@ -544,7 +545,7 @@ final class PricingSolver {
                 + context.truckArcTerm(label.current, next);
         SplitLabel nextLabel = new SplitLabel(next, false, label.coveredMask, label, DroneSchedule.EMPTY,
                 arrival, load, rc, nextResidues,
-                0L, reachableDroneMask(next, label.coveredMask, arrival, load, d, scheduleProfile),
+                0L, reachableDroneMask(next, label.coveredMask, arrival, load, d, scheduleProfile, forbidden),
                 readyTimesAfterArrival(arrival, d));
         if (isDominatedSplit(buckets, nextLabel, timeBucketCount, timeBucketWidth,
                 loadBucketCount, loadBucketWidth)) {
@@ -837,9 +838,13 @@ final class PricingSolver {
     }
 
     private long reachableDroneMask(int launch, long coveredMask, double arrival, double load, int d,
-                                    ScheduleBucketProfile scheduleProfile) {
+                                    ScheduleBucketProfile scheduleProfile,
+                                    ForbiddenContext forbidden) {
         if (launch <= 0 || d <= 0) {
             return 0L;
+        }
+        if (!forbidden.hasDrone()) {
+            return scheduleProfile.forwardMaskUnion(launch, arrival, load) & ~coveredMask;
         }
         long mask = 0L;
         for (DroneSchedule schedule : scheduleProfile.forwardSchedules(launch, arrival, load)) {
@@ -882,9 +887,13 @@ final class PricingSolver {
     }
 
     private long reachableBackwardDroneMask(int launch, long coveredMask, double latestTime, double remainingLoad,
-                                            int d, ScheduleBucketProfile scheduleProfile) {
+                                            int d, ScheduleBucketProfile scheduleProfile,
+                                            ForbiddenContext forbidden) {
         if (launch <= 0 || d <= 0) {
             return 0L;
+        }
+        if (!forbidden.hasDrone()) {
+            return scheduleProfile.backwardMaskUnion(launch, latestTime, remainingLoad) & ~coveredMask;
         }
         long mask = 0L;
         for (DroneSchedule schedule : scheduleProfile.backwardSchedules(launch, latestTime, remainingLoad)) {
@@ -957,7 +966,7 @@ final class PricingSolver {
                         label.customerDualCredit + (prev == 0 ? 0.0 : context.customerDual(prev)),
                         label.futureReducedCost + data.truckTime[prev][label.current] + context.truckArcTerm(prev, label.current),
                         0L,
-                        reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d, scheduleProfile)
+                        reachableBackwardDroneMask(prev, label.coveredMask, latestTime, remainingLoad, d, scheduleProfile, forbidden)
                 );
                 insertBackwardSplit(next, queue, buckets, timeBucketCount, timeBucketWidth, loadBucketCount, loadBucketWidth,
                         backwardStateLabels);
@@ -1823,6 +1832,8 @@ final class PricingSolver {
     private final class ScheduleBucketProfile {
         private final List<DroneSchedule>[][][] forwardSchedules;
         private final List<DroneSchedule>[][][] backwardSchedules;
+        private final long[][][] forwardMaskUnion;
+        private final long[][][] backwardMaskUnion;
         private final int timeBucketCount;
         private final int loadBucketCount;
         private final double timeBucketWidth;
@@ -1838,6 +1849,8 @@ final class PricingSolver {
             this.loadBucketWidth = Math.max(1.0, loadBucketWidth);
             this.forwardSchedules = new List[data.n + 1][this.timeBucketCount][this.loadBucketCount];
             this.backwardSchedules = new List[data.n + 1][this.timeBucketCount][this.loadBucketCount];
+            this.forwardMaskUnion = new long[data.n + 1][this.timeBucketCount][this.loadBucketCount];
+            this.backwardMaskUnion = new long[data.n + 1][this.timeBucketCount][this.loadBucketCount];
             if (d <= 0) {
                 return;
             }
@@ -1875,6 +1888,8 @@ final class PricingSolver {
                         }
                         forwardSchedules[launch][tb][lb] = forward;
                         backwardSchedules[launch][tb][lb] = backward;
+                        forwardMaskUnion[launch][tb][lb] = maskUnion(forward);
+                        backwardMaskUnion[launch][tb][lb] = maskUnion(backward);
                     }
                 }
             }
@@ -1898,6 +1913,37 @@ final class PricingSolver {
             int lb = loadBucketIndex(Math.max(0.0, data.truckCapacity - remainingLoad), loadBucketWidth, loadBucketCount);
             List<DroneSchedule> out = backwardSchedules[launch][tb][lb];
             return out == null ? List.of() : out;
+        }
+
+        long forwardMaskUnion(int launch, double arrival, double load) {
+            if (launch <= 0 || launch > data.n) {
+                return 0L;
+            }
+            int tb = timeBucketIndex(arrival, timeBucketWidth, timeBucketCount);
+            int lb = loadBucketIndex(load, loadBucketWidth, loadBucketCount);
+            return forwardMaskUnion[launch][tb][lb];
+        }
+
+        long backwardMaskUnion(int launch, double latestTime, double remainingLoad) {
+            if (launch <= 0 || launch > data.n) {
+                return 0L;
+            }
+            int tb = timeBucketIndex(Math.max(0.0, data.deadline[0] - latestTime), timeBucketWidth, timeBucketCount);
+            int lb = loadBucketIndex(Math.max(0.0, data.truckCapacity - remainingLoad), loadBucketWidth, loadBucketCount);
+            return backwardMaskUnion[launch][tb][lb];
+        }
+
+        private long maskUnion(List<DroneSchedule> schedules) {
+            long mask = 0L;
+            if (schedules == null) {
+                return 0L;
+            }
+            for (DroneSchedule schedule : schedules) {
+                if (schedule != null) {
+                    mask |= schedule.customerMask;
+                }
+            }
+            return mask;
         }
     }
 
@@ -2460,6 +2506,10 @@ final class PricingSolver {
 
         boolean truck(int a, int b) {
             return hasTruck && truck[a][b];
+        }
+
+        boolean hasDrone() {
+            return hasDrone;
         }
 
         boolean droneConflict(int launch, long customerMask) {
