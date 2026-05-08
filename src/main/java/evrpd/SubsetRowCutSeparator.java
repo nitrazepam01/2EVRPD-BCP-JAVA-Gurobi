@@ -150,6 +150,15 @@ final class SubsetRowCutSeparator {
                 }
             }
             if (support.length >= 4) {
+                if (support.length <= 4) {
+                    enumerateExactWeightedAssignments(data, values, existing, candidates, support,
+                            3, tolerance, config);
+                    enumerateExactWeightedAssignments(data, values, existing, candidates, support,
+                            4, tolerance, config);
+                } else if (support.length == 5) {
+                    enumerateExactWeightedAssignments(data, values, existing, candidates, support,
+                            3, tolerance, config);
+                }
                 tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                         uniformWeights(support.length, 1), 3, tolerance, config);
                 tryGreedyWeightedTemplate(data, values, existing, candidates, support,
@@ -281,6 +290,41 @@ final class SubsetRowCutSeparator {
             chosen[depth] = pool[idx];
             enumerateExactTopPoolCandidates(data, values, existing, candidates, pool, chosen,
                     depth + 1, idx + 1, size, config);
+        }
+    }
+
+    private static void enumerateExactWeightedAssignments(InstanceData data,
+                                                          List<MasterProblem.SolutionValue> values,
+                                                          Set<String> existing,
+                                                          List<ScoredCut> candidates,
+                                                          int[] support,
+                                                          int denominator,
+                                                          double tolerance,
+                                                          SolverConfig config) {
+        int[] weights = new int[support.length];
+        enumerateExactWeightedAssignments(data, values, existing, candidates, support,
+                denominator, tolerance, config, weights, 0);
+    }
+
+    private static void enumerateExactWeightedAssignments(InstanceData data,
+                                                          List<MasterProblem.SolutionValue> values,
+                                                          Set<String> existing,
+                                                          List<ScoredCut> candidates,
+                                                          int[] support,
+                                                          int denominator,
+                                                          double tolerance,
+                                                          SolverConfig config,
+                                                          int[] weights,
+                                                          int depth) {
+        if (depth == weights.length) {
+            tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                    Arrays.copyOf(weights, weights.length), denominator, tolerance, config);
+            return;
+        }
+        for (int weight = 1; weight < denominator; weight++) {
+            weights[depth] = weight;
+            enumerateExactWeightedAssignments(data, values, existing, candidates, support,
+                    denominator, tolerance, config, weights, depth + 1);
         }
     }
 
