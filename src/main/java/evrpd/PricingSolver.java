@@ -810,6 +810,22 @@ final class PricingSolver {
         return ready;
     }
 
+    private static double[] backwardAdjustedDroneCarries(double adjustedOffset, DroneSchedule schedule, int d) {
+        if (d <= 0) {
+            return new double[0];
+        }
+        double[] carry = new double[d];
+        int active = schedule == null ? 0 : Math.min(d, schedule.pathDurationsSorted.length);
+        int idle = d - active;
+        java.util.Arrays.fill(carry, 0, idle, adjustedOffset);
+        if (schedule != null) {
+            for (int i = 0; i < active; i++) {
+                carry[idle + i] = adjustedOffset + schedule.pathDurationsSorted[i];
+            }
+        }
+        return carry;
+    }
+
     private long reachableTruckMask(int current, long coveredMask, double time, double load, int d,
                                     PricingContext context) {
         long mask = 0L;
@@ -1420,13 +1436,10 @@ final class PricingSolver {
                 return false;
             }
         }
-        if (a.schedulePathLatestStartsSorted.length != b.schedulePathLatestStartsSorted.length) {
+        if (a.adjustedDroneReducedCostsSorted.length != b.adjustedDroneReducedCostsSorted.length) {
             return false;
         }
-        for (int i = 0; i < a.schedulePathLatestStartsSorted.length; i++) {
-            if (a.schedulePathLatestStartsSorted[i] + 1e-9 < b.schedulePathLatestStartsSorted[i]) {
-                return false;
-            }
+        for (int i = 0; i < a.adjustedDroneReducedCostsSorted.length; i++) {
             if (a.adjustedDroneReducedCostsSorted[i] > b.adjustedDroneReducedCostsSorted[i] + 1e-9) {
                 return false;
             }
@@ -2162,23 +2175,15 @@ final class PricingSolver {
             this.vehicleServiceTime = vehicleServiceTime;
             this.customerDualCredit = customerDualCredit;
             this.futureReducedCost = futureReducedCost;
+            double adjustedOffset = futureReducedCost - localDwell;
             if (!atPrime && current != 0) {
-                double adjustedOffset = futureReducedCost - localDwell;
                 this.adjustedVehicleReducedCost = adjustedOffset + vehicleServiceTime;
-                if (schedule.isEmpty()) {
-                    this.adjustedDroneReducedCostsSorted = EMPTY_DOUBLES;
-                    this.schedulePathLatestStartsSorted = EMPTY_DOUBLES;
-                } else {
-                    this.adjustedDroneReducedCostsSorted = new double[schedule.pathDurationsSorted.length];
-                    for (int i = 0; i < schedule.pathDurationsSorted.length; i++) {
-                        this.adjustedDroneReducedCostsSorted[i] = adjustedOffset + schedule.pathDurationsSorted[i];
-                    }
-                    this.schedulePathLatestStartsSorted = schedule.pathLatestStartsSorted;
-                }
+                this.adjustedDroneReducedCostsSorted = backwardAdjustedDroneCarries(adjustedOffset, schedule, droneSlotCount);
+                this.schedulePathLatestStartsSorted = schedule.isEmpty() ? EMPTY_DOUBLES : schedule.pathLatestStartsSorted;
                 this.droneReadyTimesSorted = backwardReadyTimesAfterService(latestTime, schedule, droneSlotCount);
             } else {
                 this.adjustedVehicleReducedCost = futureReducedCost;
-                this.adjustedDroneReducedCostsSorted = EMPTY_DOUBLES;
+                this.adjustedDroneReducedCostsSorted = backwardAdjustedDroneCarries(adjustedOffset, DroneSchedule.EMPTY, droneSlotCount);
                 this.schedulePathLatestStartsSorted = EMPTY_DOUBLES;
                 this.droneReadyTimesSorted = backwardReadyTimesAfterArrival(latestTime, droneSlotCount);
             }
