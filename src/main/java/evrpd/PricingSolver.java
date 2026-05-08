@@ -298,9 +298,36 @@ final class PricingSolver {
                                      Set<String> forbiddenTruckArcs, Set<String> forbiddenDroneDispatches,
                                      Set<String> requiredTruckArcs, Set<String> requiredDroneDispatches,
                                      boolean proofMode) {
+        if (config.useSplitBidirectional) {
+            PricingResult bidirectional = priceSplitInternal(duals, master, existingSignatures,
+                    forbiddenTruckArcs, forbiddenDroneDispatches,
+                    requiredTruckArcs, requiredDroneDispatches, proofMode);
+            if (!bidirectional.columns.isEmpty()) {
+                return bidirectional;
+            }
+            if (proofMode || bidirectional.provesNoNegativeColumns()) {
+                SolverConfig forwardOnly = config.copy();
+                forwardOnly.useSplitBidirectional = false;
+                PricingSolver fallback = new PricingSolver(data, schedules, forwardOnly);
+                return fallback.priceSplitInternal(duals, master, existingSignatures,
+                        forbiddenTruckArcs, forbiddenDroneDispatches,
+                        requiredTruckArcs, requiredDroneDispatches, proofMode);
+            }
+            return bidirectional;
+        }
+        return priceSplitInternal(duals, master, existingSignatures,
+                forbiddenTruckArcs, forbiddenDroneDispatches,
+                requiredTruckArcs, requiredDroneDispatches, proofMode);
+    }
+
+    private PricingResult priceSplitInternal(DualValues duals, MasterProblem master, Set<String> existingSignatures,
+                                             Set<String> forbiddenTruckArcs, Set<String> forbiddenDroneDispatches,
+                                             Set<String> requiredTruckArcs, Set<String> requiredDroneDispatches,
+                                             boolean proofMode) {
         long start = System.currentTimeMillis();
         PricingStats stats = new PricingStats();
         stats.proofMode = proofMode;
+        stats.splitBidirectional = config.useSplitBidirectional;
         int maxD = config.effectiveMaxDrones(data);
         int baseCandidateLimit = config.exactMode ? Integer.MAX_VALUE
                 : Math.max(config.columnsPerPricing,

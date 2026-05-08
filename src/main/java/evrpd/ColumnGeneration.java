@@ -385,7 +385,8 @@ final class ColumnGeneration {
                                                 SolverConfig config,
                                                 PricingSolver.PricingStats previousStats,
                                                 int iter) {
-        if (!config.useMipPricingPrecheck || !config.useMipProofPricing || config.exactMode) {
+        if (!config.useMipPricingPrecheck || !config.useMipProofPricing
+                || config.exactMode || config.useSplitBidirectional) {
             return false;
         }
         if (data.n < 20 || iter < config.mipPricingPrecheckStartIteration) {
@@ -459,7 +460,7 @@ final class ColumnGeneration {
             proofSchedules = new DroneScheduleEnumerator(data, proofConfig);
             proofSchedules.enumerate();
         }
-        if (config.useMipProofPricing) {
+        if (config.useMipProofPricing && !config.useSplitBidirectional) {
             double mipTime = Math.min(config.mipProofTimeLimitSeconds, remaining);
             PricingSolver.PricingResult mipResult = MipPricingSolver.price(data, proofSchedules,
                     proofConfig, duals, master, signatures,
