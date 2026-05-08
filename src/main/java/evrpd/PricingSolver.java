@@ -1957,7 +1957,8 @@ final class PricingSolver {
                     && !scheduleLimitHit
                     && !bucketTrimmed()
                     && !neighborhoodTruncated
-                    && !candidatePoolSaturatedStop;
+                    && !candidatePoolSaturatedStop
+                    && poolRejections == 0;
         }
 
         void markStabilized() {
@@ -1988,6 +1989,9 @@ final class PricingSolver {
             if (candidatePoolSaturatedStop) {
                 reasons.add("candidate pool saturated");
             }
+            if (poolRejections > 0) {
+                reasons.add("inspection pool cap");
+            }
             if (reasons.isEmpty() && !provenNoNegative) {
                 reasons.add("pricing did not prove absence of negative columns");
             }
@@ -1996,7 +2000,7 @@ final class PricingSolver {
 
         String summary() {
             return String.format(
-                    "labels=%d bwd=%d inactive=%d cand=%d selected=%d neg=%d dup=%d trim=%d barc=%d/%d/%d schedCap=%s labelCap=%s neighCap=%s time=%s poolStop=%s proof=%s%s%s",
+                    "labels=%d bwd=%d inactive=%d cand=%d selected=%d neg=%d dup=%d poolReject=%d trim=%d barc=%d/%d/%d schedCap=%s labelCap=%s neighCap=%s time=%s poolStop=%s proof=%s%s%s",
                     labelsProcessed,
                     backwardLabelsProcessed,
                     inactiveLabelsSkipped,
@@ -2004,6 +2008,7 @@ final class PricingSolver {
                     selectedRoutes,
                     negativeRoutesSeen,
                     duplicateRoutesSkipped,
+                    poolRejections,
                     bucketTrimEvents,
                     bucketArcIterations,
                     bucketArcTruckPruned,

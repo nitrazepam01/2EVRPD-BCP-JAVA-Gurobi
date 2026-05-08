@@ -106,13 +106,13 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
 
 - `ColumnGeneration.java`, `DualValues.java`
   - 保留论文 Section 4.1 风格的三阶段 column generation 钩子；当前默认 stage caps 已对齐到论文的 `30/30/150`（`stage1=30`, `stage2=30`, final stage = `--cols`, 默认 `150`），也可以用 `--stage1-cols` / `--stage2-cols` 显式覆盖。
-  - 增加可选 `--stabilization` 平滑对偶 pricing。实现会用 trial signature 集合，并只接受真实 reduced cost 仍为负的列；若没有接受列，则回到真实对偶 pricing，保证 proof 逻辑不被平滑对偶替代。
-  - 增加可选 `--inspection` route inspection pool。pricing 会返回未加入 master 的候选池，inspection 模式可在后续迭代按当前真实 reduced cost 检查这些候选。Cardiff25_01 当前测试中该模式较差，因此默认关闭。
+  - 默认启用 automatic smoothing。实现会维护一个 center dual 和自适应 alpha，用 trial signature 集合做平滑对偶 pricing，并只接受真实 reduced cost 仍为负的列；若没有接受列，则回到真实对偶 pricing，保证 proof 逻辑不被平滑对偶替代。
+  - 默认启用 route inspection pool。pricing 会返回未加入 master 的候选池，inspection 会在后续迭代按当前真实 reduced cost 检查这些候选。
   - 修复 `--price-pool` 签名污染：候选列只有真正加入 master 时才写入全局 signature set，避免未加入的候选永久无法进入列池。
   - 增加 `--exact` 模式：关闭三阶段 pricing、schedule/neighborhood/label/bucket 截断，并保留 SPR 作为安全预处理；默认 benchmark 不启用，因为 25 客户上耗时明显更高。
   - 当前 Cardiff25_01 benchmark 下，默认关闭平滑对偶，保留三阶段定价。
   - `PricingResult.pool` 保存 pricing 中枚举到但未加入 master 的候选列；`--inspection` 会用当前真实对偶重新计算 reduced cost，若找到负列则直接加入 master，否则再调用 pricing。
-  - 当 pricing 能在当前轮完整枚举 improving routes，且总候选数不超过 inspection threshold（当前沿用 `inspectionPoolLimit=5000`）时，`ColumnGeneration` 会把整批枚举到的 improving routes 都注入 master，而不是只保留前 `--cols` 条。这更接近论文中“若 improving routes 总数较小，则把所有 routes 加入 RMP 再交给 MIP”的 route-enumeration-by-inspection 逻辑。
+  - 当 pricing 能在当前轮完整枚举 improving routes，且总候选数不超过 inspection threshold（当前沿用 `inspectionPoolLimit=5000`）时，`ColumnGeneration` 会把整批枚举到的 improving routes 都注入 master，而不是只保留前 `--cols` 条。这更接近论文中“若 improving routes 总数较小，则把所有 routes 加入 RMP 再交给 MIP”的 route-enumeration-by-inspection 逻辑。若 pricing 中断、触发 label/schedule/neighborhood/bucket/candidate-pool 截断，或 capped inspection pool 拒绝过任何负 reduced-cost route，则该池只作为 heuristic inspection 使用，不作为完整枚举信号。
   - `pricingProven` 只会由最终 proof pass 置真：要么 Gurobi LP-proof fallback 对所有 drone count 证明 reduced cost 非负，要么完整 label proof 没有中断、没有 schedule/neighborhood/label/bucket 截断、没有 bucket trim。否则输出 `Dual bound: not proven`。
   - `ColumnGeneration` 会在 node 时间接近耗尽时预留一段 final-proof reserve，优先把剩余时间留给 proof pricing，而不是继续消耗在 capped regular pricing 上。root-only 输出因此可以区分“已证明的 root dual bound”与“integer gap 仍未闭合”。
   - reserve proof 若证明当前 pricing 无负列，但 ARCC/SR cut 仍有 violation，则继续加 cut 并回到 CG；避免在 cut closure 前返回弱 dual bound。
