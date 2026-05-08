@@ -158,6 +158,8 @@ final class SubsetRowCutSeparator {
                         uniformWeights(support.length, 3), 4, tolerance, config);
                 tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                         uniformWeights(support.length, 4), 5, tolerance, config);
+                tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                        uniformWeights(support.length, 5), 6, tolerance, config);
                 for (int pivot = 0; pivot < support.length; pivot++) {
                     int[] mixedThirds = uniformWeights(support.length, 1);
                     mixedThirds[pivot] = 2;
@@ -173,6 +175,11 @@ final class SubsetRowCutSeparator {
                     mixedFifths[pivot] = 4;
                     tryGreedyWeightedTemplate(data, values, existing, candidates, support,
                             mixedFifths, 5, tolerance, config);
+
+                    int[] mixedSixths = uniformWeights(support.length, 1);
+                    mixedSixths[pivot] = 5;
+                    tryGreedyWeightedTemplate(data, values, existing, candidates, support,
+                            mixedSixths, 6, tolerance, config);
                 }
                 for (int pivotA = 0; pivotA < support.length; pivotA++) {
                     for (int pivotB = pivotA + 1; pivotB < support.length; pivotB++) {
