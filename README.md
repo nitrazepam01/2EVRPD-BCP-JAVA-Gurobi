@@ -7,6 +7,8 @@ Lichau, S., Sadykov, R., François, J., Dupas, R. (2025).
 
 The goal of this project is to reproduce the paper's main algorithmic structure and deliver strong performance on the Cardiff benchmark family.
 
+This is an independent reproduction for research and educational purposes.
+
 ## What Is Implemented
 
 - Set-partitioning restricted master problem
@@ -75,3 +77,4 @@ The 25-customer cases are the main performance target of this implementation. Th
 - The solver does not require any external route reference files at runtime.
 - Detailed algorithmic coverage and audit notes are kept in `document.md`.
 - Please cite the original paper when using this reproduction for research.
+- Benchmark instances are included for reproducibility. Please check the original dataset terms before redistribution or commercial use.
