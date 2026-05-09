@@ -2,6 +2,10 @@ out/
 out_prev*/
 out_build_tmp*/
 *.class
+*.log
+*.tmp
+*.pdf
+*.png
 
 benchmark_logs/
 benchmark_logs_*/
@@ -26,6 +30,10 @@ bpc_extracted.txt
 bpc.txt
 bpc_page*.png
 sources.tmp
+25route.txt
+route_reference*.txt
+.env
+.env.*
 
 .idea/
 *.iml

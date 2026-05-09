@@ -1,14 +1,14 @@
 # Completion Audit
 
-Objective: reproduce the algorithm in `bpc.pdf` as a Java + Gurobi implementation under `G:\optbp\2evrpd_implement`, using the local instances and reference implementations, with performance close to the paper.
+Objective: reproduce the cited 2E-VRP-D BCP algorithm as a Java + Gurobi implementation in this repository, using the included instances and implementation notes, with performance close to the paper.
 
 ## Requirement Checklist
 
 | Requirement | Evidence in this implementation | Status |
 |---|---|---|
-| Use final directory `G:\optbp\2evrpd_implement` | Source, scripts, docs, and instances are under this directory. | Done |
+| Use repository root as final directory | Source, scripts, docs, and instances are under this repository. | Done |
 | Java implementation | `src\main\java\evrpd\*.java`; `build.bat` compiles the Java sources. | Done |
-| Use Gurobi | `MasterProblem.java` imports `com.gurobi.gurobi.*`; `run.bat` points to `D:\Application_install\gurobi\win64`. | Done |
+| Use Gurobi | `MasterProblem.java` imports `com.gurobi.gurobi.*`; `build.bat` and `run.bat` read `GUROBI_HOME`. | Done |
 | Parse local 2E-VRP-D instances | `InstanceData.java` parses matrix and coordinate formats from `2E-VRP-D_instances`. | Done |
 | Set-partitioning master problem | `MasterProblem.java` has cover rows, vehicle/drone rows, route variables, dummy variables. | Done |
 | Drone schedule enumeration | `DroneScheduleEnumerator.java`, `DroneSchedule.java` implement Pareto schedule enumeration by launch and drone count. | Done |
@@ -156,4 +156,4 @@ Current `Cardiff25_02` schedule count after equivalent-schedule dedup and SPR pr
 - Route enumeration by inspection is now default-on and respects the paper-style threshold/completeness guard; it remains bounded by the configured inspection threshold for runtime control.
 - LP-proof pricing fallback is now default-on and closes `Cardiff25_02`; with size-5 SR coefficients and the cut-flow fix it also closes Cardiff25_01/03/04. An experimental MIP precheck exists but is default off because it can premature-close `Cardiff25_01`; it is not part of the trusted proof chain.
 
-Conclusion: for the requested scope, the implementation reproduces the main mathematical and algorithmic structure of `bpc.pdf`: set-partitioning master, CG/pricing, split/slot bidirectional labeling, bucket-arc fixed point, SPR, ARCC, lm-R1C, route inspection/enumeration, smoothing, and strong branching are implemented. Small Cardiff instances prove optimal, and the audited Cardiff25 evidence is paper-close. Remaining items are benchmark re-verification caveats (`Cardiff25_14`, broader 40/50), not missing core algorithm components for this reproduction scope.
+Conclusion: for the requested scope, the implementation reproduces the main mathematical and algorithmic structure of the cited paper: set-partitioning master, CG/pricing, split/slot bidirectional labeling, bucket-arc fixed point, SPR, ARCC, lm-R1C, route inspection/enumeration, smoothing, and strong branching are implemented. Small Cardiff instances prove optimal, and the audited Cardiff25 evidence is paper-close. Remaining items are benchmark re-verification caveats (`Cardiff25_14`, broader 40/50), not missing core algorithm components for this reproduction scope.

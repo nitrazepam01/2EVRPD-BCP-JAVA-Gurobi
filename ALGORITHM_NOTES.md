@@ -1,25 +1,15 @@
 # 2E-VRP-D BCP 复现说明
 
-本文档对应 `bpc.pdf`：Lichau et al. (2025), *A branch-cut-and-price approach for the two-echelon vehicle routing problem with drones*。
+本文档对应论文：Lichau et al. (2025), *A branch-cut-and-price approach for the two-echelon vehicle routing problem with drones*。
 
 ## 代码位置
 
-最终实现目录：
-
-```text
-G:\optbp\2evrpd_implement
-```
-
-Gurobi 配置：
-
-```text
-D:\Application_install\gurobi\win64
-```
+最终实现目录即本仓库根目录。Gurobi 路径通过 `GUROBI_HOME` 环境变量配置。
 
 编译：
 
 ```bat
-cd /d G:\optbp\2evrpd_implement
+set GUROBI_HOME=C:\path\to\gurobi\win64
 build.bat
 ```
 
@@ -150,7 +140,7 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
 - `HeuristicColumnPool.java`
   - 辅助 primal heuristic。
   - 生成 deadline、nearest-neighbor、deterministic random truck routes，并尝试将 truck customers 转为 drone schedules。
-  - 参考 `reference\2EVRPD` 的 cheapest-insertion 思路，新增 reachability-priority insertion：先选择可作为 drone hub 覆盖更多未服务客户的 truck stop，再在该 hub 上选 DP schedule。它只使用实例数据和 schedule DP，不读取或注入 `25route.txt`。
+  - 参考 2E-VRP-D 实现中的 cheapest-insertion 思路，新增 reachability-priority insertion：先选择可作为 drone hub 覆盖更多未服务客户的 truck stop，再在该 hub 上选 DP schedule。它只使用实例数据和 schedule DP，不读取或注入外部参考路线。
   - 用于补强受限主问题的初始列池。
 
 - `RouteRefiner.java`, `RouteOptimizer.java`, `ExactRouteSearch.java`, `SolutionImprover.java`
@@ -165,17 +155,17 @@ powershell -ExecutionPolicy Bypass -File .\benchmark25.ps1
 
 ## 参考实现使用情况
 
-- 参考 `G:\optbp\reference\2EVRPD`：
+- 参考 2E-VRP-D 相关 Java 实现：
   - 数据格式解析、能耗矩阵、route column、RMP/CG/B&P 架构。
   - 初始列/启发式 pricing 中“先插入 hub，再把可达客户分配给 drone”的结构；当前实现只迁移通用规则，不导入任何已知解。
 
-- 参考 `G:\optbp\reference\VRPTW_BPC3` 与 `G:\optbp\vrptw.md`：
+- 参考 VRPTW branch-price-and-cut 实现与笔记：
   - route-column master、pricing label、branch-on-arc 的组织方式。
 
-- 参考 `G:\optbp\reference\BPC-CRP-SPP电缆布线` 与 `G:\optbp\电缆布线.md`：
+- 参考 BPC/CRP/SPP 类实现与笔记：
   - 手写 BPC 主循环、列池、cut pool、branch node 管理方式。
 
-- 参考 `G:\optbp\code`：
+- 参考本地 Java 求解器脚本风格：
   - 本机 Java 求解器编译/运行脚本风格。
   - 本实现改用 Gurobi，而不是 CPLEX。
 

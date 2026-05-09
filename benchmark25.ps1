@@ -32,9 +32,15 @@ if (-not (Test-Path ".\out")) {
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
-$GurobiHome = "D:\Application_install\gurobi\win64"
+$GurobiHome = $env:GUROBI_HOME
+if ([string]::IsNullOrWhiteSpace($GurobiHome)) {
+    throw "GUROBI_HOME is not set. Set it to your Gurobi win64 directory before running this script."
+}
 $GurobiJar = Join-Path $GurobiHome "lib\gurobi.jar"
 $GurobiBin = Join-Path $GurobiHome "bin"
+if (-not (Test-Path $GurobiJar)) {
+    throw "Gurobi Java jar not found: $GurobiJar"
+}
 $JavaClassPath = ".\out;$GurobiJar"
 
 if ($Instances.Count -gt 0) {
