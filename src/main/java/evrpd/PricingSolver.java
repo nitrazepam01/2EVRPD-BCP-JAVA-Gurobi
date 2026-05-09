@@ -104,7 +104,7 @@ final class PricingSolver {
                                        RequiredContext required,
                                        Set<String> generatedSignatures,
                                        PricingStats stats) {
-        PriorityQueue<Label> queue = new PriorityQueue<>(Comparator.comparingDouble(l -> l.reducedCostSoFar));
+        PriorityQueue<Label> queue = new PriorityQueue<>();
         int bucketCount = Math.max(1, config.pricingTimeBuckets);
         int loadBucketCount = Math.max(1, config.splitPricingLoadBuckets);
         double bucketWidth = pricingTimeBucketWidth(bucketCount);
@@ -628,8 +628,10 @@ final class PricingSolver {
             long newMask = label.coveredMask | bit;
             double maxPi = maxOf(newPi);
             double minDronePi = minDronePi(newPi, d);
-            long omegaTruck = slotForwardTruckMask(label.sigma, newMask, maxPi, newKappa, forbidden);
-            long omegaDrone = slotForwardDroneMask(label.sigma, newMask, minDronePi, newKappa, d, forbidden);
+            long omegaTruck = slotForwardTruckMaskFromCandidates(label.sigma, label.omegaTruck & ~bit,
+                    newMask, maxPi, newKappa, forbidden);
+            long omegaDrone = slotForwardDroneMaskFromCandidates(label.sigma, label.omegaDrone & ~bit,
+                    newMask, minDronePi, newKappa, d, forbidden);
             double newCredit = label.credit + context.droneCustomerCredit(label.sigma, customer);
             SlotForwardLabel nextLabel = new SlotForwardLabel(label, 2, customer, slot,
                     label.sigma, newPi, newKappa, newCredit, newMask, omegaTruck, omegaDrone, d);
@@ -714,8 +716,10 @@ final class PricingSolver {
                     + data.droneService[customer] + data.droneTime[customer][label.sigma];
             long newMask = label.coveredMask | bit;
             double newMinPi = minOf(newPi);
-            long omegaTruck = slotBackwardTruckMask(label.sigma, newMask, newMinPi, newKappa, forbidden);
-            long omegaDrone = slotBackwardDroneMask(label.sigma, newMask, newPi, newKappa, d, forbidden);
+            long omegaTruck = slotBackwardTruckMaskFromCandidates(label.sigma, label.omegaTruck & ~bit,
+                    newMask, newMinPi, newKappa, forbidden);
+            long omegaDrone = slotBackwardDroneMaskFromCandidates(label.sigma, label.omegaDrone & ~bit,
+                    newMask, newPi, newKappa, d, forbidden);
             double newCredit = label.credit + context.droneCustomerCredit(label.sigma, customer);
             SlotBackwardLabel next = new SlotBackwardLabel(label, 2, customer, slot,
                     label.sigma, newPi, newRho, newKappa, newCredit, label.durationTail,
@@ -750,10 +754,19 @@ final class PricingSolver {
 
     private long slotForwardTruckMask(int sigma, long coveredMask, double maxPi,
                                       double kappa, ForbiddenContext forbidden) {
+        return slotForwardTruckMaskFromCandidates(sigma, allCustomerMask(), coveredMask, maxPi, kappa, forbidden);
+    }
+
+    private long slotForwardTruckMaskFromCandidates(int sigma, long candidates, long coveredMask,
+                                                    double maxPi, double kappa,
+                                                    ForbiddenContext forbidden) {
         long mask = 0L;
-        for (int customer = 1; customer <= data.n; customer++) {
+        candidates &= allCustomerMask() & ~coveredMask;
+        while (candidates != 0L) {
+            int customer = Long.numberOfTrailingZeros(candidates) + 1;
             long bit = customerBit(customer);
-            if ((coveredMask & bit) != 0L || forbidden.truck(sigma, customer)) {
+            candidates &= ~bit;
+            if (forbidden.truck(sigma, customer)) {
                 continue;
             }
             if (kappa - data.demand[customer] < -1e-9) {
@@ -776,14 +789,23 @@ final class PricingSolver {
 
     private long slotForwardDroneMask(int sigma, long coveredMask, double minDronePi,
                                       double kappa, int d, ForbiddenContext forbidden) {
+        return slotForwardDroneMaskFromCandidates(sigma, allCustomerMask(), coveredMask,
+                minDronePi, kappa, d, forbidden);
+    }
+
+    private long slotForwardDroneMaskFromCandidates(int sigma, long candidates, long coveredMask,
+                                                    double minDronePi, double kappa, int d,
+                                                    ForbiddenContext forbidden) {
         if (d <= 0 || sigma == 0 || !data.launchAllowed[sigma]) {
             return 0L;
         }
         long mask = 0L;
-        for (int customer = 1; customer <= data.n; customer++) {
+        candidates &= allCustomerMask() & ~coveredMask;
+        while (candidates != 0L) {
+            int customer = Long.numberOfTrailingZeros(candidates) + 1;
             long bit = customerBit(customer);
-            if ((coveredMask & bit) != 0L || forbidden.droneConflict(sigma, bit)
-                    || !data.droneReachable[sigma][customer]) {
+            candidates &= ~bit;
+            if (forbidden.droneConflict(sigma, bit) || !data.droneReachable[sigma][customer]) {
                 continue;
             }
             if (kappa - data.demand[customer] < -1e-9) {
@@ -799,10 +821,19 @@ final class PricingSolver {
 
     private long slotBackwardTruckMask(int sigma, long coveredMask, double minPi,
                                        double kappa, ForbiddenContext forbidden) {
+        return slotBackwardTruckMaskFromCandidates(sigma, allCustomerMask(), coveredMask, minPi, kappa, forbidden);
+    }
+
+    private long slotBackwardTruckMaskFromCandidates(int sigma, long candidates, long coveredMask,
+                                                     double minPi, double kappa,
+                                                     ForbiddenContext forbidden) {
         long mask = 0L;
-        for (int customer = 1; customer <= data.n; customer++) {
+        candidates &= allCustomerMask() & ~coveredMask;
+        while (candidates != 0L) {
+            int customer = Long.numberOfTrailingZeros(candidates) + 1;
             long bit = customerBit(customer);
-            if ((coveredMask & bit) != 0L || forbidden.truck(customer, sigma)) {
+            candidates &= ~bit;
+            if (forbidden.truck(customer, sigma)) {
                 continue;
             }
             if (kappa - data.demand[customer] < -1e-9) {
@@ -822,14 +853,23 @@ final class PricingSolver {
 
     private long slotBackwardDroneMask(int sigma, long coveredMask, double[] pi,
                                        double kappa, int d, ForbiddenContext forbidden) {
+        return slotBackwardDroneMaskFromCandidates(sigma, allCustomerMask(), coveredMask,
+                pi, kappa, d, forbidden);
+    }
+
+    private long slotBackwardDroneMaskFromCandidates(int sigma, long candidates, long coveredMask,
+                                                     double[] pi, double kappa, int d,
+                                                     ForbiddenContext forbidden) {
         if (d <= 0 || sigma == 0 || !data.launchAllowed[sigma]) {
             return 0L;
         }
         long mask = 0L;
-        for (int customer = 1; customer <= data.n; customer++) {
+        candidates &= allCustomerMask() & ~coveredMask;
+        while (candidates != 0L) {
+            int customer = Long.numberOfTrailingZeros(candidates) + 1;
             long bit = customerBit(customer);
-            if ((coveredMask & bit) != 0L || forbidden.droneConflict(sigma, bit)
-                    || !data.droneReachable[sigma][customer]) {
+            candidates &= ~bit;
+            if (forbidden.droneConflict(sigma, bit) || !data.droneReachable[sigma][customer]) {
                 continue;
             }
             if (kappa - data.demand[customer] < -1e-9) {
@@ -848,6 +888,10 @@ final class PricingSolver {
             }
         }
         return mask;
+    }
+
+    private long allCustomerMask() {
+        return data.n >= 63 ? Long.MAX_VALUE : (1L << data.n) - 1L;
     }
 
     private int bestBackwardDroneSlot(SlotBackwardLabel label, int customer, int d) {
@@ -1024,6 +1068,28 @@ final class PricingSolver {
             min = Math.min(min, values[i]);
         }
         return min;
+    }
+
+    private static double[] sortedCopy(double[] values) {
+        double[] out = java.util.Arrays.copyOf(values, values.length);
+        sortSmall(out);
+        return out;
+    }
+
+    private static void sortSmall(double[] values) {
+        if (values.length <= 8) {
+            for (int i = 1; i < values.length; i++) {
+                double value = values[i];
+                int j = i - 1;
+                while (j >= 0 && values[j] > value) {
+                    values[j + 1] = values[j];
+                    j--;
+                }
+                values[j + 1] = value;
+            }
+        } else {
+            java.util.Arrays.sort(values);
+        }
     }
 
     private void joinSlotFrontiers(int d, DualValues duals, MasterProblem master,
@@ -3767,7 +3833,7 @@ final class PricingSolver {
         }
     }
 
-    private static final class Label {
+    private static final class Label implements Comparable<Label> {
         final int current;
         final long coveredMask;
         final Label parent;
@@ -3806,6 +3872,11 @@ final class PricingSolver {
                 }
             }
             return new Label(0, 0L, null, DroneSchedule.EMPTY, 0.0, 0.0, 0.0, residues);
+        }
+
+        @Override
+        public int compareTo(Label other) {
+            return Double.compare(this.reducedCostSoFar, other.reducedCostSoFar);
         }
 
         RouteColumn toRoute(InstanceData data, int d, double cost) {
@@ -3880,9 +3951,7 @@ final class PricingSolver {
             this.reachableDroneMask = reachableDroneMask;
             this.droneSlotReadyTimes = droneSlotReadyTimes == null ? new double[0]
                     : java.util.Arrays.copyOf(droneSlotReadyTimes, droneSlotReadyTimes.length);
-            this.droneReadyTimesSorted = java.util.Arrays.copyOf(this.droneSlotReadyTimes,
-                    this.droneSlotReadyTimes.length);
-            java.util.Arrays.sort(this.droneReadyTimesSorted);
+            this.droneReadyTimesSorted = sortedCopy(this.droneSlotReadyTimes);
         }
 
         static SplitLabel root(PricingContext context, int d) {
@@ -4003,21 +4072,16 @@ final class PricingSolver {
             if (!atPrime && current != 0) {
                 this.adjustedVehicleReducedCost = adjustedOffset + vehicleServiceTime;
                 this.adjustedDroneReducedCosts = backwardAdjustedDroneCarries(adjustedOffset, schedule, droneSlotCount);
-                this.adjustedDroneReducedCostsSorted = java.util.Arrays.copyOf(
-                        this.adjustedDroneReducedCosts, this.adjustedDroneReducedCosts.length);
-                java.util.Arrays.sort(this.adjustedDroneReducedCostsSorted);
+                this.adjustedDroneReducedCostsSorted = sortedCopy(this.adjustedDroneReducedCosts);
                 this.schedulePathLatestStartsSorted = schedule.isEmpty() ? EMPTY_DOUBLES : schedule.pathLatestStartsSorted;
             } else {
                 this.adjustedVehicleReducedCost = futureReducedCost;
                 this.adjustedDroneReducedCosts = backwardAdjustedDroneCarries(adjustedOffset, DroneSchedule.EMPTY, droneSlotCount);
-                this.adjustedDroneReducedCostsSorted = java.util.Arrays.copyOf(
-                        this.adjustedDroneReducedCosts, this.adjustedDroneReducedCosts.length);
-                java.util.Arrays.sort(this.adjustedDroneReducedCostsSorted);
+                this.adjustedDroneReducedCostsSorted = sortedCopy(this.adjustedDroneReducedCosts);
                 this.schedulePathLatestStartsSorted = EMPTY_DOUBLES;
             }
             this.backwardSlotReadyTimes = slotPi;
-            this.droneReadyTimesSorted = java.util.Arrays.copyOf(slotPi, slotPi.length);
-            java.util.Arrays.sort(this.droneReadyTimesSorted);
+            this.droneReadyTimesSorted = sortedCopy(slotPi);
             this.reachableTruckMask = reachableTruckMask;
             this.reachableDroneMask = reachableDroneMask;
         }
@@ -4098,7 +4162,7 @@ final class PricingSolver {
                 sortedDronePi = new double[slotCount];
                 if (slotCount > 0) {
                     System.arraycopy(pi, 1, sortedDronePi, 0, slotCount);
-                    java.util.Arrays.sort(sortedDronePi);
+                    sortSmall(sortedDronePi);
                 }
             }
             return sortedDronePi;

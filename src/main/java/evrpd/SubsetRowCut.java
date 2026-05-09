@@ -12,6 +12,7 @@ final class SubsetRowCut {
     final long memoryMask;
     final int rhs;
     final String key;
+    private final int[] weightByCustomer;
 
     SubsetRowCut(int a, int b, int c) {
         this(new int[]{a, b, c});
@@ -46,6 +47,7 @@ final class SubsetRowCut {
         this.denominator = denominator;
         this.limitedMemory = limitedMemory;
         sortByCustomer(this.customers, this.weights);
+        this.weightByCustomer = new int[maxCustomer(this.customers) + 1];
         int[] memory = Arrays.copyOf(memoryCustomers, memoryCustomers.length);
         Arrays.sort(memory);
         long mask = 0L;
@@ -62,6 +64,9 @@ final class SubsetRowCut {
                 throw new IllegalArgumentException("Rank-one cut weights must satisfy 0 < rho_i < 1");
             }
             mask |= bit(customer);
+            if (customer < weightByCustomer.length) {
+                weightByCustomer[customer] = weight;
+            }
             if (i > 0) {
                 sb.append(',');
             }
@@ -208,12 +213,7 @@ final class SubsetRowCut {
     }
 
     private int weightOf(int customer) {
-        for (int i = 0; i < customers.length; i++) {
-            if (customers[i] == customer) {
-                return weights[i];
-            }
-        }
-        return 0;
+        return customer > 0 && customer < weightByCustomer.length ? weightByCustomer[customer] : 0;
     }
 
     private static int packTransition(int alpha, int residue) {
@@ -244,6 +244,14 @@ final class SubsetRowCut {
             }
         }
         return true;
+    }
+
+    private static int maxCustomer(int[] customers) {
+        int max = 0;
+        for (int customer : customers) {
+            max = Math.max(max, customer);
+        }
+        return max;
     }
 
     private static void sortByCustomer(int[] customers, int[] weights) {

@@ -54,10 +54,8 @@ final class DroneSchedule {
         this.dronePaths = Collections.unmodifiableList(copy);
         this.pathDurations = java.util.Arrays.copyOf(pathDurations, pathDurations.length);
         this.pathLatestStarts = java.util.Arrays.copyOf(pathLatestStarts, pathLatestStarts.length);
-        this.pathDurationsSorted = java.util.Arrays.copyOf(this.pathDurations, this.pathDurations.length);
-        this.pathLatestStartsSorted = java.util.Arrays.copyOf(this.pathLatestStarts, this.pathLatestStarts.length);
-        java.util.Arrays.sort(this.pathDurationsSorted);
-        java.util.Arrays.sort(this.pathLatestStartsSorted);
+        this.pathDurationsSorted = sortedCopy(this.pathDurations);
+        this.pathLatestStartsSorted = sortedCopy(this.pathLatestStarts);
     }
 
     boolean isEmpty() {
@@ -82,5 +80,23 @@ final class DroneSchedule {
         System.arraycopy(b.pathLatestStarts, 0, pathLatestStarts, a.pathLatestStarts.length, b.pathLatestStarts.length);
         return new DroneSchedule(launch, d, mask, customers, demand, makespan, latest, paths,
                 pathDurations, pathLatestStarts);
+    }
+
+    private static double[] sortedCopy(double[] values) {
+        double[] out = java.util.Arrays.copyOf(values, values.length);
+        if (out.length <= 8) {
+            for (int i = 1; i < out.length; i++) {
+                double value = out[i];
+                int j = i - 1;
+                while (j >= 0 && out[j] > value) {
+                    out[j + 1] = out[j];
+                    j--;
+                }
+                out[j + 1] = value;
+            }
+        } else {
+            java.util.Arrays.sort(out);
+        }
+        return out;
     }
 }
